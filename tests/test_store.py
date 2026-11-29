@@ -1,0 +1,74 @@
+import os
+
+import pytest
+
+from lecture_note_agent.store import LocalFolderStore, StoreError
+
+
+@pytest.fixture
+def store(tmp_path):
+    return LocalFolderStore(tmp_path / "강의")
+
+
+def test_write_read_list(store):
+    assert store.write_text("노트_Claude.md", "# 노트\n") is True
+    assert store.write_text("작업/구간_01.md", "a") is True  # 하위 폴더는 알아서 만든다
+    assert store.read_text("노트_Claude.md") == "# 노트\n"
+    names = [(e.name, e.is_dir) for e in store.list_dir()]
+    assert names == [("작업", True), ("노트_Claude.md", False)]
+    assert store.exists("작업/구간_01.md") and not store.exists("없음.md")
+
+
+@pytest.mark.parametrize("bad", ["../밖.md", "a/../../밖.md", "/etc/passwd", "C:\\Windows\\x.txt", "..\\밖.md", "D:x.md",
+                                 ".vscode/settings.json", "작업/.git/config.txt", ".숨김.md", "노트.md:숨은.txt"])
+def test_rejects_paths_outside(store, bad):
+    with pytest.raises(StoreError):
+        store.write_text(bad, "x")
+    with pytest.raises(StoreError):
+        store.read_text(bad)
+    assert store.exists(bad) is False
+
+
+def test_rejects_symlink_escape(store, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("키", encoding="utf-8")
+    try:
+        os.symlink(outside, store.root / "link")
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+    with pytest.raises(StoreError):
+        store.read_text("link/secret.txt")
+
+
+@pytest.mark.parametrize("name", ["a.py", "a.exe", "noext", "."])
+def test_only_text_files_writable(store, name):
+    with pytest.raises(StoreError):
+        store.write_text(name, "x")
+
+
+def test_overwrite_needs_confirmation(tmp_path):
+    asked = []
+    s = LocalFolderStore(tmp_path, confirm_overwrite=lambda p: asked.append(p) or False)
+    assert s.write_text("노트.md", "처음") is True
+    assert s.write_text("노트.md", "다시") is False  # 거절 → 그대로
+    assert s.read_text("노트.md") == "처음" and asked == ["노트.md"]
+
+    s2 = LocalFolderStore(tmp_path, confirm_overwrite=lambda p: True)
+    assert s2.write_text("노트.md", "다시") is True
+    assert s2.read_text("노트.md") == "다시"
+
+
+def test_hidden_temp_files_not_listed(store):
+    (store.root / ".lna-x.tmp").write_text("", encoding="utf-8")
+    assert store.list_dir() == []
+
+
+def test_rejects_symlink_to_hidden_inside(store):
+    (store.root / ".git").mkdir()
+    try:
+        os.symlink(store.root / ".git", store.root / "작업")
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+    with pytest.raises(StoreError):
+        store.write_text("작업/config.txt", "x")
