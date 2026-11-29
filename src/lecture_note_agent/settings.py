@@ -92,6 +92,18 @@ def save_settings(settings: Settings, path: Path | None = None) -> None:
         raise
 
 
+ENV_KEYS = {"claude_api_key": "ANTHROPIC_API_KEY", "groq_api_key": "GROQ_API_KEY"}
+
+
+def with_env_keys(settings: Settings, environ: dict[str, str] | None = None) -> Settings:
+    """설정에 키가 비어 있으면 환경 변수(ANTHROPIC_API_KEY·GROQ_API_KEY)에서 채운다.
+    메모리에서만 채우고 설정 파일에는 쓰지 않는다(환경 변수 키를 파일로 옮기지 않게)."""
+    env = os.environ if environ is None else environ
+    filled = {f: env[name].strip() for f, name in ENV_KEYS.items()
+              if not getattr(settings, f) and env.get(name, "").strip()}
+    return replace(settings, **filled) if filled else settings
+
+
 def _validated(s: Settings) -> Settings:
     if s.model not in MODEL_LABELS:
         s = replace(s, model="claude")

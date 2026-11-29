@@ -42,3 +42,11 @@ def test_redacted_hides_keys():
     s = Settings(claude_api_key="sk-ant-1234567890")
     assert "1234567890" not in json.dumps(s.redacted())
     assert mask_secret("") == ""
+
+
+def test_env_keys_fill_only_empty():
+    from lecture_note_agent.settings import with_env_keys
+    env = {"ANTHROPIC_API_KEY": " sk-env ", "GROQ_API_KEY": ""}
+    s = with_env_keys(Settings(), env)
+    assert s.claude_api_key == "sk-env" and s.groq_api_key == ""
+    assert with_env_keys(Settings(claude_api_key="sk-file"), env).claude_api_key == "sk-file"
