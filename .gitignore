@@ -1,0 +1,50 @@
+# ── 비밀 정보: 저장소에 절대 올리지 않는다 ─────────────────────
+# API 키는 앱 설정(사용자 PC)에만 둔다. 실수로 만든 파일도 막는다.
+.env
+.env.*
+*.key
+*secret*
+*.local.json
+settings.json
+
+# ── 개인 자료: 강의 녹음·강의 PDF·만든 노트 ─────────────────────
+# 실행 결과(results/)만 예외로 올린다.
+*.mp3
+*.m4a
+*.wav
+*.flac
+*.ogg
+*.webm
+*.mp4
+*.pdf
+!results/**/*.mp4
+!results/**/*.png
+data/
+lectures/
+
+# ── 모델 파일(크다, 사용자 PC에서 받는다) ───────────────────────
+models/
+*.bin
+*.gguf
+*.safetensors
+
+# ── Python ──────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ── 빌드·설치 파일 ──────────────────────────────────────────
+build/
+dist/
+installer/Output/
+
+# ── 편집기·OS ───────────────────────────────────────────────
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
