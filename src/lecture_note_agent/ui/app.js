@@ -144,7 +144,7 @@ function renderModels() {
   $('#model-list').innerHTML = S.meta.map(m => {
     const sel = S.model === m.id, ok = hasKey(m.id);
     return `<button class="mc${sel ? ' sel' : ''}${ok ? '' : ' nokey'}" data-model="${m.id}" role="radio" aria-checked="${sel}">
-      <div class="rb"></div><div style="flex:1"><div style="display:flex;gap:8px;align-items:center"><b>${esc(m.label)}</b><span class="chip ${m.tier}">${TIER[m.tier]}</span></div>
+      <div class="rb"></div><div style="flex:1;min-width:0"><div class="nm"><b>${esc(m.label)}</b><span class="tier">${TIER[m.tier]}</span></div>
       <p>${MODEL_NOTE[m.id] || ''}${ok ? '' : ' · <span class="need">설정에서 키 넣기</span>'}</p></div></button>`;
   }).join('');
   $$('#model-list .mc').forEach(b => b.onclick = () => {
@@ -253,7 +253,7 @@ async function saveKey(row) {
 }
 
 // ── ② 진행 ────────────────────────────────────────────────
-// 도구 이름 → 화면에 보일 말과 그림의 묶음(받아쓰기·PDF·파일·노트 쓰기)
+// 도구 이름 → 화면에 보일 말과 아이콘 묶음(받아쓰기·PDF·파일·노트 쓰기)
 const ICON = {
   stt: '<path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/>',
   pdf: '<path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6"/>',
@@ -288,7 +288,7 @@ async function startRun() {
     $('#why').textContent = r.error;
     return;
   }
-  R = {title: p.title, model: p.model, label: label(p.model), next: 0, steps: [], tools: [], groups: {},
+  R = {title: p.title, model: p.model, label: label(p.model), next: 0, steps: [], tools: [],
        progress: null, ask: null, thinking: false, done: null, started: Date.now(), now: 0, end: null};
   UI.running = true; UI.hasRun = true; UI.hasResult = false; UI.fromRun = true;
   $('#stop').hidden = false; $('#stop').disabled = false; $('#stop').textContent = '중지';
@@ -318,7 +318,6 @@ function lastRunning(tool) {
 function onEvent(e) {
   const info = TOOLS[e.tool] || {g: 'file', chip: e.tool, name: () => e.tool};
   if (e.kind === 'job_start') {
-    R.groups = {stt: 'wait', file: 'wait', note: 'wait', pdf: e.tools.includes('read_pdf') ? 'wait' : 'off'};
     R.steps.push({kind: 'sep', text: `${e.label} · PDF: ${e.pdf || '없음'}`});
   } else if (e.kind === 'thinking') {
     R.thinking = true;
@@ -328,11 +327,9 @@ function onEvent(e) {
   } else if (e.kind === 'tool_start') {
     R.thinking = false;
     R.steps.push({kind: 'tool', tool: e.tool, state: 'run', name: info.name(args(e.detail)), chip: info.chip, g: info.g, args: e.detail, t0: e.t});
-    R.groups[info.g] = 'run';
   } else if (e.kind === 'tool_end' || e.kind === 'tool_error') {
     const st = lastRunning(e.tool);
     if (st) { st.state = e.kind === 'tool_end' ? 'done' : 'err'; st.detail = firstLine(e.detail); st.dur = e.t - st.t0; }
-    if (!R.steps.some(x => x.state === 'run' && x.g === info.g)) R.groups[info.g] = 'done';
   } else if (e.kind === 'nudge') {
     R.steps.push({kind: 'say', state: 'done', name: '앱이 다시 요청함', detail: e.detail});
   } else if (e.kind === 'ask') {
@@ -348,22 +345,40 @@ function onEvent(e) {
   }
 }
 
+// 쓴 순서 한 줄: 시간 · 점(완료 회색 / 지금 세이지 / 대기 빈 테두리) · 이름과 쓴 도구 · 상태 글자
 function stepHtml(st) {
   if (st.kind === 'sep') return `<div class="sp2 sep ${st.cls || ''}">${esc(st.text)}</div>`;
-  const chip = st.chip ? `<span class="tool"><svg viewBox="0 0 24 24">${ICON[st.g]}</svg>${esc(st.chip)}</span>` : '';
+  const tool = st.chip ? esc(st.chip) : '';
   if (st.state === 'run') {
-    const stt = st.tool === 'transcribe_audio' && R.progress && R.progress.stt != null ? R.progress.stt : null;
-    return `<div class="sp2 run"><div class="st r"></div><div style="flex:1;min-width:0">
-      <div style="display:flex;gap:10px;align-items:center"><div class="tn">${esc(st.name)}</div>${chip}<div class="tm" data-t0="${st.t0}">${mmss(R.now - st.t0)}</div></div>
-      <div class="tr">${esc(R.label)}이(가) 고른 도구</div>
-      <div class="log"><b>tool_call</b> ${esc(st.tool)}(${esc(st.args === '{}' ? '' : st.args)})${stt != null ? `<br><b>진행</b> 받아쓰기 ${Math.round(stt * 100)}%` : ''}</div>
-      ${stt != null ? `<div class="bar" style="margin-top:8px"><i style="width:${stt * 100}%"></i></div>` : ''}</div></div>`;
+    return `<div class="sp2 run"><div class="tm" data-t0="${st.t0}">${mmss(R.now - st.t0)}</div><div class="st r"></div><div style="flex:1;min-width:0">
+      <div class="tn">${esc(st.name)}</div><div class="tr">${tool} · ${esc(st.tool)}</div></div><div class="ss">지금</div></div>`;
   }
-  const mark = st.state === 'err' ? '<div class="st e">✗</div>' : '<div class="st d">✓</div>';
-  const tm = st.dur != null ? mmss(st.dur) : '';
-  return `<div class="sp2 ${st.state === 'err' ? 'err' : 'done'}">${mark}<div style="flex:1;min-width:0">
-    <div style="display:flex;gap:10px;align-items:center"><div class="tn">${esc(st.name)}</div>${chip}</div>
-    <div class="tr" title="${esc(st.detail)}">${esc(st.detail)}</div></div><div class="tm">${tm}</div></div>`;
+  const err = st.state === 'err';
+  const sub = [tool, esc(st.detail || '')].filter(Boolean).join(' → ');
+  return `<div class="sp2 ${err ? 'err' : 'done'}"><div class="tm">${st.dur != null ? mmss(st.dur) : ''}</div><div class="st ${err ? 'e' : 'd'}"></div><div style="flex:1;min-width:0">
+    <div class="tn">${esc(st.name)}</div>${sub ? `<div class="tr" title="${esc(st.detail)}">${sub}</div>` : ''}</div><div class="ss">${err ? '실패' : '완료'}</div></div>`;
+}
+
+// 지금 쓰는 도구 카드: 도구가 바뀌면 이름·설명·기록만 바뀐다(움직임 없음)
+function nowHtml(st) {
+  if (!st) {
+    const msg = R.done ? '끝났어요' : R.thinking ? '에이전트가 다음 도구를 고르는 중' : '준비 중';
+    return `<div class="now-h"><span class="lbl">지금 쓰는 도구</span></div><div class="now-n" style="margin-top:12px;color:var(--t2)">${msg}</div>`;
+  }
+  const stt = st.tool === 'transcribe_audio' && R.progress && R.progress.stt != null ? R.progress.stt : null;
+  return `<div class="now-h"><span class="lbl">지금 쓰는 도구</span><span class="tm" data-t0="${st.t0}">${mmss(R.now - st.t0)}</span></div>
+    <div class="now-b"><div class="ico"><svg viewBox="0 0 24 24">${ICON[st.g] || ICON.file}</svg></div><div style="min-width:0">
+      <div class="now-n">${esc(st.name)}</div><div class="fm">${esc(GROUPS[st.g] || st.chip)} · <span style="font-family:var(--mono)">${esc(st.tool)}</span></div></div></div>
+    <div class="now-d">${esc(R.label)}이(가) 고른 도구예요</div>
+    <div class="log"><b>tool_call</b>&nbsp; ${esc(st.tool)}(${esc(st.args === '{}' ? '' : st.args)})${stt != null ? `<br><b>진행</b>&nbsp;&nbsp;&nbsp;&nbsp; 받아쓰기 ${Math.round(stt * 100)}%` : ''}</div>
+    ${stt != null ? `<div class="bar" style="margin-top:8px"><i style="width:${stt * 100}%"></i></div>` : ''}`;
+}
+
+// 쓴 도구를 쓴 순서대로 한 줄로(같은 도구가 이어지면 한 번만)
+function usedHtml() {
+  const seq = [];
+  R.steps.forEach(x => { if (x.kind === 'tool' && seq[seq.length - 1] !== x.chip) seq.push(x.chip); });
+  return seq.length ? `쓴 도구 순서: <b>${seq.map(esc).join(' → ')}</b>` : '';
 }
 
 function renderRun() {
@@ -371,17 +386,18 @@ function renderRun() {
   const list = $('#steps');
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   let html = R.steps.map(stepHtml).join('');
-  if (R.thinking && !R.done) html += '<div class="sp2 done"><div class="st r"></div><div class="tn" style="font-weight:500;color:var(--t2)">에이전트가 다음 할 일을 고르는 중…</div></div>';
+  if (R.thinking && !R.done) html += '<div class="sp2"><div class="tm"></div><div class="st"></div><div class="tn">에이전트가 다음 할 일을 고르는 중…</div></div>';
   if (R.progress && !R.done) {
     html += R.progress.plan.filter(p => !p.done).map(p =>
-      `<div class="sp2 wait"><div class="st w"></div><div class="tn">${esc(p.name)}</div><div class="tm">대기</div></div>`).join('');
+      `<div class="sp2 wait"><div class="tm"></div><div class="st"></div><div style="flex:1;min-width:0"><div class="tn">${esc(p.name)}</div></div><div class="ss">대기</div></div>`).join('');
   }
   list.innerHTML = html;
   if (nearBottom) list.scrollTop = list.scrollHeight;
   $('#run-model').textContent = `${R.title} · ${R.label}`;
   const running = R.steps.filter(x => x.state === 'run').pop();
-  $('#now-chip').textContent = R.done ? '끝' : running ? running.chip : (R.thinking ? '도구 고르는 중' : '준비 중');
-  $('#diagram').innerHTML = diagram(running ? running.g : null);
+  $('#run-title').textContent = R.done ? (STATUS[(R.end || R.done).status] || '끝났어요') : '노트를 만드는 중';
+  $('#now-tool').innerHTML = nowHtml(running);
+  $('#used-tools').innerHTML = usedHtml();
   const plan = R.progress ? R.progress.plan : [];
   $('#run-count').textContent = plan.length ? `${plan.filter(p => p.done).length} / ${plan.length} 단계` : '시작하는 중';
   $('#run-bar').style.width = `${Math.round((R.progress ? R.progress.frac : 0) * 100)}%`;
@@ -391,39 +407,7 @@ function renderRun() {
 function renderClock() {
   if (!R) return;
   $('#run-time').textContent = `경과 ${mmss(R.now)}`;
-  $$('#steps .tm[data-t0]').forEach(el => { el.textContent = mmss(R.now - Number(el.dataset.t0)); });
-}
-
-// 에이전트 → 도구 그림: 지금 쓰는 도구의 선만 파랗게 켜지고 흰 점이 도구 쪽으로 움직인다.
-function diagram(active) {
-  const box = {stt: [16, 40], pdf: [16, 192], file: [248, 40], note: [248, 192]};
-  const end = {stt: [84, 64], pdf: [84, 216], file: [316, 64], note: [316, 216]};
-  const F = 'font-family="Malgun Gothic,sans-serif"';
-  let lines = '', boxes = '';
-  for (const g of Object.keys(box)) {
-    const [x2, y2] = end[g];
-    const st = g === active ? 'run' : (R.groups[g] || 'wait');
-    if (st === 'run') {
-      lines += `<line x1="200" y1="140" x2="${x2}" y2="${y2}" stroke="#5B8CFF" stroke-width="5" opacity=".35" filter="url(#g)"/>
-        <line x1="200" y1="140" x2="${x2}" y2="${y2}" stroke="#5B8CFF" stroke-width="2.5"/>
-        <circle r="5" fill="#fff" class="dot"><animateMotion dur="0.9s" repeatCount="indefinite" path="M200 140 L${x2} ${y2}"/></circle>`;
-    } else {
-      lines += `<line x1="200" y1="140" x2="${x2}" y2="${y2}" stroke="#3A4150" stroke-width="2" opacity="${st === 'off' ? 0.4 : 1}"/>`;
-    }
-    const [x, y] = box[g];
-    const sub = {run: ['쓰는 중', '#6B9BFF'], done: ['✓ 끝남', '#6EE7A0'], wait: ['대기', '#8A93A2'], off: ['안 씀', '#8A93A2']}[st];
-    // 켜진 상자는 불투명한 색(#1B2436 = 카드 위 파랑 16%)으로 — 비치면 파란 선이 글자 위로 지나간다
-    const frame = st === 'run' ? 'fill="#1B2436" stroke="#5B8CFF" stroke-width="2"' : 'fill="#161A21" stroke="#3A4150"';
-    boxes += `<g opacity="${st === 'off' ? 0.45 : 1}"><rect x="${x}" y="${y}" width="136" height="48" rx="12" ${frame}/>
-      <text x="${x + 68}" y="${y + 22}" text-anchor="middle" fill="#EDEFF3" font-size="13" font-weight="600" ${F}>${GROUPS[g]}</text>
-      <text x="${x + 68}" y="${y + 39}" text-anchor="middle" fill="${sub[1]}" font-size="12" ${F}>${sub[0]}</text></g>`;
-  }
-  return `<svg viewBox="0 0 400 280" role="img" aria-label="에이전트와 도구"><defs><filter id="g"><feGaussianBlur stdDeviation="4"/></filter></defs>
-    ${lines}
-    <rect x="132" y="108" width="136" height="64" rx="14" fill="#1E232C" stroke="#5B8CFF" stroke-width="2"/>
-    <text x="200" y="136" text-anchor="middle" fill="#EDEFF3" font-size="14" font-weight="700" ${F}>에이전트</text>
-    <text x="200" y="156" text-anchor="middle" fill="#A9B1BE" font-size="12" ${F}>${esc(R.label)}</text>
-    ${boxes}</svg>`;
+  $$('#steps .tm[data-t0], #now-tool .tm[data-t0]').forEach(el => { el.textContent = mmss(R.now - Number(el.dataset.t0)); });
 }
 
 async function stopRun() {
@@ -515,7 +499,7 @@ async function openResult(title, model) {
   renderGradeTab();
   show('result');
   setTab('note');
-  if (r.pdf && r.stats.pages.length) selectPage(r.stats.pages[0]);
+  if (r.pdf && r.pdf.ok && r.stats.pages.length) selectPage(r.stats.pages[0]);
 }
 
 // 노트를 열지 못한 이유를 사용자가 지금 보고 있는 화면에 적는다(숨은 화면에 적으면 아무 일도 없는 것처럼 보임)
@@ -542,12 +526,12 @@ function setTab(tab) {
 function renderTabsRight() {
   const d = RES.data;
   if (!d) return;
-  const model = `<span class="chip ${d.tier}">${TIER[d.tier]}</span><b>${esc(d.label)}</b>`;
+  const model = `<span>모델: <b>${esc(d.label)}</b> (${TIER[d.tier]})</span>`;
   const g = Object.values(RES.grades);
   const sum = {score: g.reduce((a, x) => a + x.score, 0), max: g.reduce((a, x) => a + x.max, 0)};
-  // 합계 칩도 점수에 따라 색을 바꾼다(0점인데 초록이면 맞았다고 읽힌다)
+  // 합계 글자도 점수에 따라 색을 바꾼다(0점인데 초록이면 맞았다고 읽힌다)
   const total = g.length ? `<span class="chip ${scoreCls(sum)}">채점 ${sum.score} / ${sum.max}점</span>` : '';
-  $('#tabs-right').innerHTML = RES.tab === 'note' ? `<span class="cap2">모델</span>${model}` : `${total}<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
+  $('#tabs-right').innerHTML = RES.tab === 'note' ? model : `${total}<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
 }
 
 function inline(t) {
@@ -556,7 +540,8 @@ function inline(t) {
 }
 
 // 노트 양식(docs/design.md 5.4)에 맞춘 작은 마크다운 그리기: 제목·목록·굵게·인용(출처 줄).
-// '교수님 강조'는 흰 줄 상자로, PDF를 넣고 만든 노트의 '개념 정리'에서 쪽수가 없는 줄은 「! 녹음만 근거」로 표시한다.
+// 양식의 강조 절과 '**강조**' 줄은 흰 줄 상자(★ 강조)로, PDF를 넣고 만든 노트의 '개념 정리'에서 쪽수가 없는 줄은
+// 보통 문장 그대로 두고 끝에 작은 호박색 「! 녹음만 근거」 이름표만 붙인다.
 function renderNote(md, hasPdf) {
   const out = [];
   let list = null, section = '';
@@ -579,12 +564,12 @@ function renderNote(md, hasPdf) {
       if (emph) {
         close();
         text = text.replace(/^\*\*강조\*\*\s*[:：]?\s*/, '');
-        out.push(`<div class="hl"><span class="chip star">★ 교수님 강조</span><span>${inline(text)}</span></div>`);
+        out.push(`<div class="hl"><em>★ 강조</em>${inline(text)}</div>`);
         continue;
       }
       const kind = /\d/.test(m[2]) ? 'ol' : 'ul';
       if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; }
-      const warn = hasPdf && section === '개념 정리' && !text.match(PAGE_RE) ? ' <span class="chip warn">! 녹음만 근거</span>' : '';
+      const warn = hasPdf && section === '개념 정리' && !text.match(PAGE_RE) ? '<span class="mt w">! 녹음만 근거</span>' : '';
       const indent = Math.min(3, Math.floor(m[1].length / 2));
       out.push(`<li${indent ? ` style="margin-left:${indent * 16}px"` : ''}>${inline(text)}${warn}</li>`);
     } else {
@@ -608,23 +593,29 @@ function pageExcerpt(md, n) {
 
 function renderPdfPanel() {
   const d = RES.data;
-  $('#pdf-label').textContent = d.pdf ? `· ${d.pdf.name} (${d.pdf.pages}쪽)` : '';
+  $('#pdf-label').textContent = d.pdf ? `${d.pdf.name} (${d.pdf.pages}쪽)` : '';
   const pages = d.stats.pages;
   $('#prows').innerHTML = pages.map(n => `<button class="prow" data-page="${n}"><span class="chip pg">p.${n}</span><p>${esc(pageExcerpt(d.note, n))}</p></button>`).join('');
   let msg = '';
   if (!pages.length) msg = d.stats.has_pdf ? '노트에 쪽수 표시가 없어요.' : 'PDF 없이 만든 노트라 쪽수 대조가 없어요.';
   else if (!d.pdf) msg = '쪽 그림을 보려면 ① 넣기에서 이 강의의 PDF를 고르세요.';
+  // 노트를 만든 PDF 와 지금 고른 PDF 가 다르면 쪽 그림을 그리지 않는다(gui_api._note_pdf)
+  else if (!d.pdf.ok) msg = d.pdf.hint;
   else msg = '쪽수 표시를 누르면 그 쪽이 여기에 보여요.';
-  $('#pview').innerHTML = `<div class="cap2">${esc(msg)}</div>`;
+  // 파일 이름은 한 덩어리로(이름 속 '-'에서 줄이 갈리지 않게), 칸보다 길 때만 나눈다
+  const html = d.pdf && !d.pdf.ok ? esc(msg).replace(esc(d.pdf.name), `<span class="fname">${esc(d.pdf.name)}</span>`) : esc(msg);
+  $('#pview').innerHTML = `<div class="cap2">${html}</div>`;
 }
 
 async function selectPage(n) {
   n = Number(n);
   RES.page = n;
-  $$('#prows .prow').forEach(r => r.classList.toggle('on', Number(r.dataset.page) === n));
+  // 쪽 그림을 그릴 수 없으면(노트를 만든 PDF 가 아님) 줄을 '고름'으로 칠하지 않는다 — 그 쪽을 보여 주는 것처럼 보이지 않게
+  const can = Boolean(RES.data.pdf && RES.data.pdf.ok);
+  $$('#prows .prow').forEach(r => r.classList.toggle('on', can && Number(r.dataset.page) === n));
   const row = $(`#prows .prow[data-page="${n}"]`);
   if (row) row.scrollIntoView({block: 'nearest'});
-  if (!RES.data.pdf) return;
+  if (!can) return;
   const view = $('#pview');
   if (!RES.cache[n]) {
     view.innerHTML = `<div class="cap2">p.${n} 불러오는 중…</div>`;
@@ -659,8 +650,8 @@ function renderQuiz() {
       ? `<button class="choice${String(RES.answers[RES.q]) === String(i) ? ' sel' : ''}" data-choice="${i}" role="radio"><i>${i + 1}</i><span>${esc(c)}</span></button>`
       : `<div class="choice"><i>${i + 1}</i><span>${esc(c)}</span></div>`).join('')}</div>` : '';
   $('#qbody').innerHTML = `
-    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="chip pg">Q${RES.q + 1}</span><span class="chip">${esc(q.type)}</span>${pages}${pages ? '<span class="cap2">근거 쪽을 누르면 노트의 PDF 대조로 가요</span>' : ''}</div>
-    <div class="ctt" style="font-size:17px;line-height:26px">${esc(q.question)}</div>
+    <div class="qhead"><span>Q${RES.q + 1} · ${esc(q.type)}</span>${pages ? `<span>·</span>${pages}<span>· 근거 쪽을 누르면 노트의 PDF 대조로 가요</span>` : ''}</div>
+    <div class="qtext">${esc(q.question)}</div>
     ${choices}
     ${byChoice ? '' : `<textarea id="q-answer" class="answer-box" rows="3" placeholder="내 답을 적어 보세요">${esc(RES.answers[RES.q] || '')}</textarea>`}
     ${gradeResult(RES.q)}
@@ -688,10 +679,10 @@ function gradeResult(i) {
   const g = RES.grades[i];
   if (!g) return '';
   const who = g.by === 'app' ? '앱이 정답 보기와 맞춰 봤어요' : `채점 기준에 맞춰 ${esc(RES.data.label)}이(가) 매겼어요`;
-  return `<div class="card" style="padding:12px 14px">
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px"><span class="chip ${scoreCls(g)}" style="height:26px;font-size:14px">${g.score} / ${g.max}점</span><span class="cap2">${who}</span></div>
-    ${g.criteria.map(c => `<div class="rub"><i style="color:var(--${c.ok ? 'ok' : 'err'})">${c.ok ? '✓' : '✗'}</i><span><b>${esc(c.text)}</b>${c.reason ? ' — ' + esc(c.reason) : ''}</span></div>`).join('')}
-    ${g.feedback ? `<div class="cap2" style="margin-top:6px;line-height:18px">${esc(g.feedback)}</div>` : ''}</div>`;
+  return `<div class="card gcard">
+    <div style="display:flex;align-items:baseline;gap:12px;margin-bottom:6px"><span class="score">${g.score} / ${g.max}점</span><span class="cap2">${who}</span></div>
+    ${g.criteria.map(c => `<div class="rub"><i style="color:var(--${c.ok ? 'sg' : 'err'})">${c.ok ? '✓' : '✗'}</i><span><b>${esc(c.text)}</b>${c.reason ? ' — ' + esc(c.reason) : ''}</span></div>`).join('')}
+    ${g.feedback ? `<div class="cap2" style="margin-top:6px">${esc(g.feedback)}</div>` : ''}</div>`;
 }
 
 function bindGrade(q) {
@@ -716,7 +707,7 @@ function renderGradeTab() {
   const done = Object.keys(RES.grades).map(Number);
   const got = done.reduce((a, i) => a + RES.grades[i].score, 0), max = done.reduce((a, i) => a + RES.grades[i].max, 0);
   $('#gsum').innerHTML = `
-    <div><div class="ctt">채점 결과</div><div class="cap2">채점한 문제 ${done.length} / ${qs.length}개${done.length ? ` · 합계 ${got} / ${max}점` : ''} · 결과는 화면에만 보이고 파일로 저장하지 않아요</div></div>
+    <div style="margin-bottom:4px"><div class="ttl">채점 결과</div><div class="cap2">채점한 문제 ${done.length} / ${qs.length}개${done.length ? ` · 합계 ${got} / ${max}점` : ''} · 결과는 화면에만 보이고 파일로 저장하지 않아요</div></div>
     ${qs.map((q, i) => `<button class="q" data-q="${i}"><em>Q${i + 1}</em><span>${esc(q.question)}</span>${qScore(i) || '<span class="chip sc">채점 전</span>'}</button>`).join('')}
     ${qs.length ? '' : `<div class="empty-note">${esc(RES.data.questions_error || '예상 문제 파일이 아직 없어요.')}</div>`}`;
   renderTabsRight();

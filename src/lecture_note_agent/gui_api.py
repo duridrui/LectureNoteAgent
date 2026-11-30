@@ -91,7 +91,9 @@ class Api:
         self._probe = probe_ollama
         self._has_local_whisper = has_local_whisper
         self._audio_duration = audio_duration
-        self._pdf: Path | None = None  # 마지막으로 고른 강의 PDF(노트 화면의 쪽 그림용)
+        self._pdf: Path | None = None  # 마지막으로 고른 강의 PDF
+        self._view_pdf: Path | None = None  # 지금 노트 화면에 올린 노트를 만든 PDF(이름이 맞을 때만) — 쪽 그림용
+        self._shown: tuple[Path, str, list[dict[str, Any]]] | None = None  # 화면에 올린 (폴더, 모델, 문제 목록)
         self._make_client = client_factory
         self._run_lecture = lecture_runner
         self._clock = clock
@@ -175,20 +177,27 @@ class Api:
     # ── 진행: 시작·알림 받기·중지·덮어쓰기 답 ───────────────────
     def start(self, params: dict[str, Any]) -> dict[str, Any]:
         """고른 모델로 강의 한 편을 만든다. 바로 돌아오고, 일은 작업 스레드가 한다."""
+        # 확인과 '실행 중' 표시를 한 락 안에서 — 두 번 빨리 눌러도 작업 스레드가 둘 뜨지 않게.
+        # 아래 검사에서 막히면 표시를 되돌린다.
         with self._lock:
             if self._running:
                 return {"ok": False, "error": "이미 노트를 만들고 있어요."}
-        chk = self.check(params)
-        if not chk["ok"]:
-            return {"ok": False, "error": chk["problems"][0], "problems": chk["problems"]}
-        req = _request(params)
-        s = replace(self._settings(), stt=req["stt"])
-        if req["model"] == "ollama" and not self._probe(s.ollama_url):
-            return {"ok": False, "error": f"Ollama가 켜져 있지 않아요({s.ollama_url}). Ollama를 켜고 다시 눌러 주세요."}
+            self._running = True
+        try:
+            chk = self.check(params)
+            if not chk["ok"]:
+                return self._not_started({"ok": False, "error": chk["problems"][0], "problems": chk["problems"]})
+            req = _request(params)
+            s = replace(self._settings(), stt=req["stt"])
+            if req["model"] == "ollama" and not self._probe(s.ollama_url):
+                return self._not_started({"ok": False, "error": f"Ollama가 켜져 있지 않아요({s.ollama_url}). "
+                                                                "Ollama를 켜고 다시 눌러 주세요."})
+        except Exception:
+            self._not_started({})
+            raise
         folder = self._folder(req["title"])
         with self._lock:
             self._events = []
-            self._running = True
             self._cancel.clear()
             self._job = None
             self._ask = None
@@ -198,6 +207,12 @@ class Api:
         self._thread = threading.Thread(target=self._work, args=(req, s, folder), daemon=True)
         self._thread.start()
         return {"ok": True, "folder": str(folder)}
+
+    def _not_started(self, reply: dict[str, Any]) -> dict[str, Any]:
+        """start() 가 검사에서 막혔을 때 '실행 중' 표시를 되돌린다."""
+        with self._lock:
+            self._running = False
+        return reply
 
     def poll(self, since: int = 0) -> dict[str, Any]:
         """since 번째 뒤의 알림과 지금 진행률. 덮어쓰기 질문이 있으면 ask 에 담긴다."""
@@ -358,24 +373,42 @@ class Api:
             return {"ok": False, "error": f"{note_path.name} 이 아직 없어요."}
         note = note_path.read_text(encoding="utf-8", errors="replace")
         questions, q_error = _load_questions(q_path)
-        pdf = None
-        if self._pdf is not None and self._pdf.is_file():
-            try:
-                pdf = {"name": self._pdf.name, "pages": page_count(self._pdf)}
-            except PdfError:
-                pdf = None
+        pdf = self._note_pdf(note)
+        with self._lock:
+            # 쪽 그림·채점은 지금 화면에 올린 노트·문제 기준(그 사이 다른 PDF 를 고르거나 파일이 바뀌어도)
+            self._view_pdf = self._pdf if pdf and pdf["ok"] else None
+            self._shown = (folder, model, questions)
         return {"ok": True, "title": title, "folder": str(folder), "model": model, "label": MODEL_LABELS[model],
                 "tier": MODELS[model]["tier"], "note": note, "note_file": note_path.name,
                 "questions": questions, "questions_file": q_path.name if q_path.is_file() else "",
                 "questions_error": q_error, "stats": note_stats(note), "pdf": pdf}
 
+    def _note_pdf(self, note: str) -> dict[str, Any] | None:
+        """노트를 만든 PDF(출처 줄 'PDF <이름> (N쪽)')와 지금 고른 PDF 를 맞춰 본다.
+        이름이 다르면 다른 강의 PDF 이므로 쪽 그림을 그리지 않고, 노트를 만든 PDF 를 다시 고르라고 알린다."""
+        meta = next((ln for ln in note.splitlines() if ln.startswith(">")), "")
+        m = re.search(r"PDF (.+?) \((\d+)쪽\)", meta)
+        if not m:
+            return None  # PDF 없이 만든 노트
+        name, pages = m.group(1).strip(), int(m.group(2))
+        picked = self._pdf
+        if picked is not None and picked.name == name and picked.is_file():
+            try:
+                return {"name": name, "pages": page_count(picked), "ok": True, "hint": ""}
+            except PdfError:
+                pass
+        return {"name": name, "pages": pages, "ok": False,
+                "hint": f"이 노트를 만든 {name}을(를) ① 넣기에서 다시 고르면 쪽 그림을 볼 수 있어요."}
+
     def pdf_page(self, number: int) -> dict[str, Any]:
-        """노트의 쪽수 표시를 누르면 그 쪽 그림(PNG, base64)."""
-        if self._pdf is None or not self._pdf.is_file():
-            return {"ok": False, "error": "강의 PDF가 없어요. ① 넣기에서 PDF를 고르면 쪽 그림을 볼 수 있어요."}
+        """노트의 쪽수 표시를 누르면 그 쪽 그림(PNG, base64). 화면에 올린 노트를 만든 PDF 일 때만 그린다."""
+        with self._lock:
+            pdf = self._view_pdf
+        if pdf is None or not pdf.is_file():
+            return {"ok": False, "error": "이 노트를 만든 PDF가 없어요. ① 넣기에서 그 PDF를 고르면 쪽 그림을 볼 수 있어요."}
         try:
             n = int(number)
-            png = render_page_png(self._pdf, n, PAGE_PX)
+            png = render_page_png(pdf, n, PAGE_PX)
         except (TypeError, ValueError):
             return {"ok": False, "error": "쪽 번호가 올바르지 않아요."}
         except PdfError as e:
@@ -387,7 +420,13 @@ class Api:
         """객관식은 앱이 정답 보기와 맞춰 보고, 단답형·서술형은 노트를 만든 모델에게 한 번 묻는다."""
         if model not in MODELS:
             return {"ok": False, "error": "모델을 알 수 없어요."}
-        questions, err = _load_questions(self._folder(str(title or "").strip()) / f"문제_{_file_key(model)}.json")
+        folder = self._folder(str(title or "").strip())
+        with self._lock:
+            shown = self._shown
+        if shown and shown[0] == folder and shown[1] == model:  # 화면에 올린 문제 목록의 번호로 고른다
+            questions, err = shown[2], ""
+        else:
+            questions, err = _load_questions(folder / f"문제_{_file_key(model)}.json")
         try:
             q = questions[int(index)]
         except (TypeError, ValueError, IndexError):
@@ -527,8 +566,10 @@ def _grade_choice(q: dict[str, Any], answer: str) -> dict[str, Any]:
 
 
 def _grade_prompt(q: dict[str, Any], answer: str) -> str:
+    # 학생 답은 태그 안에만 둔다 — 답에 '[채점 기준]' 같은 머리나 같은 태그를 적어 채점을 흔들지 못하게
+    answer = re.sub(r"</?\s*학생_답\s*>", "", answer[:3000]).replace("[채점 기준]", "(채점 기준)")
     return (f"[문제]\n{q.get('question', '')}\n\n[모범 답안]\n{q.get('answer', '')}\n\n"
-            f"[채점 기준]\n{q.get('rubric', '')}\n\n[학생 답]\n{answer[:3000]}")
+            f"[채점 기준]\n{q.get('rubric', '')}\n\n[학생 답]\n<학생_답>\n{answer}\n</학생_답>")
 
 
 def _parse_grade(text: str) -> dict[str, Any]:

@@ -15,7 +15,7 @@ from pathlib import Path
 from .gui_api import Api
 
 UI_INDEX = Path(__file__).resolve().parent / "ui" / "index.html"
-WIN_BG = "#0E1014"  # 화면 시안의 창 바탕색 — 그리기 전 흰 화면이 번쩍이지 않게
+WIN_BG = "#1F1F1F"  # 화면 시안의 창 바탕색 — 그리기 전 흰 화면이 번쩍이지 않게
 DESIGN_SIZE = (1200, 675)  # 화면 시안의 창 크기(모니터 크기를 모를 때)
 MIN_SIZE = (1000, 600)
 
