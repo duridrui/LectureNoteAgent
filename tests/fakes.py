@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from mcp.server import MCPServer
+from mcp.types import CallToolResult, TextContent
+
 from lecture_note_agent.llm.base import LLMReply, Message, ToolCall, Usage
 
 
@@ -40,16 +43,26 @@ class FakeClient:
         return r(system, messages) if callable(r) else r
 
 
-def fake_filesystem_server(log: list[str], *, without: tuple[str, ...] = ()):
+def fake_filesystem_server(log: list[str], *, without: tuple[str, ...] = (), listing: dict[str, str] | None = None):
     """server-filesystem 흉내 — 같은 도구 이름·같은 답 모양으로 실제 폴더를 읽고 쓴다(Node 없이, 프로세스 없이 붙는다).
 
     log 에는 불린 도구 이름이 쌓인다. move_file 은 '서버에는 있지만 앱이 부르지 않는 도구'를 시험하려고 둔다.
+    listing 에 {"error": 글} 을 넣으면 목록이 그 오류로 실패하고, {"reply": 글} 을 넣으면 그 글을 목록으로 준다.
     """
-    from mcp.server import MCPServer
+    def said(text: str, error: bool = False) -> CallToolResult:  # 진짜 서버처럼 글을 그대로 담은 결과
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=error)
 
-    def list_directory(path: str) -> str:
+    def list_directory(path: str) -> CallToolResult:
         log.append("list_directory")
-        return "\n".join(f"[DIR] {c.name}" if c.is_dir() else f"[FILE] {c.name}" for c in sorted(Path(path).iterdir()))
+        if listing and "error" in listing:
+            return said(listing["error"], error=True)
+        if listing and "reply" in listing:
+            return said(listing["reply"])
+        if not Path(path).is_dir():
+            code = "ENOTDIR: not a directory" if Path(path).exists() else "ENOENT: no such file or directory"
+            return said(f"{code}, scandir '{path}'", error=True)
+        return said("\n".join(f"[DIR] {c.name}" if c.is_dir() else f"[FILE] {c.name}"
+                              for c in sorted(Path(path).iterdir())))
 
     def read_text_file(path: str) -> str:
         log.append("read_text_file")

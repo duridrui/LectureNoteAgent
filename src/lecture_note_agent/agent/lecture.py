@@ -436,8 +436,14 @@ class LectureJob:
                 "이 강의의 노트와 예상 문제를 만들어 강의 폴더에 저장하세요.")
 
 
+# 강의 한 편의 도구 호출 한도(화면·명령줄 공통). 실제 강의 한 편에 23번쯤 쓰므로, 구간 하나를 다시 만들거나
+# 파일을 한 번 더 읽어도 문제 저장 전에 한도에 닿지 않게 여유를 둔다.
+MAX_TOOL_CALLS = 32
+
+
 def run_lecture(job: LectureJob, **loop_kwargs: Any) -> AgentResult:
     """강의 한 편을 에이전트로 처리한다. loop_kwargs 는 run_agent 로(on_event, max_tool_calls 등)."""
+    loop_kwargs.setdefault("max_tool_calls", MAX_TOOL_CALLS)
     if job.audio is None and not job.store.exists(TRANSCRIPT_FILE):
         raise ValueError("녹음 파일을 넣거나, 강의 폴더에 전사.txt 가 있어야 합니다.")
     if job.audio is not None and not job.audio.is_file():

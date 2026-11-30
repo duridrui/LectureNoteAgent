@@ -3,6 +3,8 @@
   python -m lecture_note_agent.cli run --title 강의_01 --audio 녹음.m4a --pdf 강의.pdf --model ollama
   python -m lecture_note_agent.cli set-key claude      (키를 화면에 안 보이게 입력받아 설정 파일에 저장)
 
+강의 폴더에는 앱과 같이 filesystem MCP 서버를 거쳐 닿는다. Node.js 없이 돌려 볼 때만 --files local.
+
 키는 명령 인자로 받지 않는다(셸 기록에 남지 않게).
 """
 
@@ -14,13 +16,14 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
-from .agent.lecture import LectureJob, note_file, questions_file, run_lecture
+from .agent.lecture import MAX_TOOL_CALLS, LectureJob, note_file, questions_file, run_lecture
 from .agent.loop import AgentEvent
 from .llm import LLMError, make_client
 from .paths import lecture_dir, safe_folder_name
-from .settings import MODEL_LABELS, load_settings, mask_secret, save_settings, settings_path, with_env_keys
-from .store import LocalFolderStore
+from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
+from .store import FolderStore, LocalFolderStore, StoreError, open_mcp_store
 from .transcript import TRANSCRIPT_FILE
 
 _ICON = {"tool_start": "→", "tool_end": "  ✓", "tool_error": "  ✗", "say": "💬", "nudge": "↻", "finished": "■"}
@@ -39,7 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--model", choices=list(MODEL_LABELS), help="설정의 모델 대신")
     r.add_argument("--stt", choices=["local", "groq"], help="설정의 받아쓰기 방식 대신")
     r.add_argument("--root", type=Path, help="강의 폴더들의 위치(기본 문서\\LectureNoteAgent)")
-    r.add_argument("--max-calls", type=int, default=24)
+    r.add_argument("--max-calls", type=int, default=MAX_TOOL_CALLS, help="도구 호출 한도")
+    r.add_argument("--files", choices=["mcp", "local"], default="mcp",
+                   help="강의 폴더에 닿는 길: mcp(filesystem MCP 서버, 기본) · local(파이썬 입출력, Node.js 없이)")
     r.add_argument("--yes", action="store_true", help="이미 있는 파일을 묻지 않고 덮어씀")
     k = sub.add_parser("set-key", help="API 키 저장(입력은 화면에 안 보임)")
     k.add_argument("provider", choices=["claude", "groq"])
@@ -72,12 +77,24 @@ def _run(args: argparse.Namespace) -> int:
         # 저장소를 만들면 폴더가 생기므로 그 전에 거른다(오타 난 강의 이름으로 빈 폴더가 남지 않게).
         print(f"--audio 를 주거나 {folder} 에 {TRANSCRIPT_FILE} 이 있어야 합니다.", file=sys.stderr)
         return 2
-    store = LocalFolderStore(folder, confirm_overwrite=(lambda _: True) if args.yes else _ask_overwrite)
     try:
         client = make_client(settings)
     except LLMError as e:
         print(f"모델을 쓸 수 없습니다: {e}", file=sys.stderr)
         return 2
+    confirm = (lambda _: True) if args.yes else _ask_overwrite
+    try:
+        store = LocalFolderStore(folder, confirm) if args.files == "local" else open_mcp_store(folder, confirm)
+    except StoreError as e:
+        print(f"{e}\n(Node.js 없이 돌려 보려면 --files local)", file=sys.stderr)
+        return 2
+    try:
+        return _run_with(args, settings, client, store)
+    finally:
+        store.close()  # MCP 서버를 끈다
+
+
+def _run_with(args: argparse.Namespace, settings: Settings, client: Any, store: FolderStore) -> int:
 
     shown = {"stt": -1}
 
@@ -97,7 +114,8 @@ def _run(args: argparse.Namespace) -> int:
         print(f"[{time.monotonic() - t0:6.0f}s #{e.calls:02d}] {_ICON.get(e.kind, e.kind)} {tool}{detail}", flush=True)
 
     job = LectureJob(args.title, store, client, settings, audio=args.audio, pdf=args.pdf, on_progress=progress)
-    print(f"강의 폴더: {store.root}\n모델: {client.label} · 받아쓰기: {settings.stt}", flush=True)
+    files = "filesystem MCP 서버" if args.files == "mcp" else "파이썬 입출력"
+    print(f"강의 폴더: {store.root} ({files})\n모델: {client.label} · 받아쓰기: {settings.stt}", flush=True)
     try:
         res = run_lecture(job, on_event=on_event, max_tool_calls=args.max_calls)
     except ValueError as e:

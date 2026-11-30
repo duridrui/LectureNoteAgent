@@ -41,7 +41,8 @@ def test_write_read_list(store):
 
 
 @pytest.mark.parametrize("bad", ["../밖.md", "a/../../밖.md", "/etc/passwd", "C:\\Windows\\x.txt", "..\\밖.md", "D:x.md",
-                                 ".vscode/settings.json", "작업/.git/config.txt", ".숨김.md", "노트.md:숨은.txt"])
+                                 ".vscode/settings.json", "작업/.git/config.txt", ".숨김.md", "노트.md:숨은.txt",
+                                 "노트\n[FILE] 가짜.md", "노트\u2028.md", "작업\r/노트.md"])
 def test_rejects_paths_outside(store, bad):
     with pytest.raises(StoreError):
         store.write_text(bad, "x")

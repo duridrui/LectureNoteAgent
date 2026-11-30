@@ -399,7 +399,7 @@ html{background:var(--bg)}
 .nt .ans{margin-top:12px;padding:12px 16px;background:var(--bg);border:1px solid var(--line2);border-radius:4px;font-size:16px;line-height:26px;color:var(--t)}.nt .ans .l{font-size:12px;line-height:16px;color:var(--t3);display:block;margin-bottom:2px}
 .nt .rub{list-style:none;padding:0;margin-top:10px}.nt .rub li{padding:6px 0;border-bottom:1px solid var(--line2);font-size:15px;line-height:24px;color:var(--t2)}
 .nt .end{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;line-height:20px;color:var(--t3)}
-@media print{html,body{background:#fff!important}.nt{background:#fff!important;color:#222!important}.nt *{background:transparent!important;color:#222!important;box-shadow:none!important;border-color:#bbb!important}.nt h1,.nt h2,.nt h3,.nt .sum li,.nt b{color:#000!important}.nt .toc{display:none}.nt details{display:block}.nt summary{display:none}.nt .quiz{display:none!important}}
+@media print{html,body{background:#fff!important}.nt{background:#fff!important;color:#222!important}.nt *{background:transparent!important;color:#222!important;box-shadow:none!important;border-color:#bbb!important}.nt h1,.nt h2,.nt h3,.nt .sum li,.nt b{color:#000!important}.nt .toc{display:none}.nt details{display:none!important}.nt .quiz{display:none!important}}
 """
 
 __all__ = ["render_note_html", "parse_note", "line_kind", "PAGE_REF", "TIME_REF"]

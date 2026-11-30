@@ -1,6 +1,7 @@
 """화면 다리(gui_api.Api) 시험 — 창·네트워크 없이 가짜 함수만 끼워 돌린다."""
 
 import json
+import os
 import time
 
 import pytest
@@ -9,7 +10,9 @@ from fakes import FakeClient, call, reply
 from lecture_note_agent.agent.prompts import MERGE_SYSTEM, NOTE_SECTION_SYSTEM
 from lecture_note_agent.gui_api import Api
 from lecture_note_agent.llm import LLMError
+from lecture_note_agent.mcp_files import NODE_DIR_ENV
 from lecture_note_agent.settings import load_settings
+from lecture_note_agent.store import LocalFolderStore, StoreError, mcp_store_problem, open_mcp_store
 
 CLAUDE_KEY = "sk-ant-api03-SECRETSECRET"
 
@@ -21,7 +24,8 @@ def env(tmp_path):
     picks = {}
     api = Api(settings_file=tmp_path / "cfg" / "settings.json", root=tmp_path / "강의들",
               pick=lambda kind: picks.get(kind), environ={}, probe_ollama=lambda url: True,
-              has_local_whisper=lambda: True, audio_duration=lambda p: 3725.0)
+              has_local_whisper=lambda: True, audio_duration=lambda p: 3725.0,
+              open_store=LocalFolderStore, files_problem=lambda: "")  # 파일 도구는 Node 없이 도는 판으로
     return api, tmp_path, audio, picks
 
 
@@ -188,6 +192,51 @@ def test_start_refuses_bad_input_and_ollama_off(run_env):
     assert api._thread is None
 
 
+def test_start_refuses_when_file_tool_cannot_start(run_env):
+    """파일 도구(MCP 서버)를 띄울 Node.js 가 없으면 시작하지 않고 이유를 알린다."""
+    api, folder = run_env
+    api._files_problem = lambda: "파일 도구(MCP 서버)를 띄울 Node.js 가 없습니다."
+    r = api.start(run_params())
+    assert r["ok"] is False and "Node.js 가 없습니다" in r["error"]
+    assert api._thread is None and api.poll(0)["running"] is False
+
+
+def test_file_tool_failure_is_shown_and_store_is_closed_after_run(run_env):
+    api, folder = run_env
+    api._make_client = lambda settings, model: agent_script()
+
+    def broken(root, confirm):
+        raise StoreError("파일 도구(MCP 서버)를 시작하지 못했습니다: 시간 안에 뜨지 않았습니다")
+    api._open_store = broken
+    api.start(run_params())
+    out = finish(api)
+    end = [e for e in out["events"] if e["kind"] == "job_end"][0]
+    assert end["status"] == "failed" and "시작하지 못했습니다" in end["error"] and not out["running"]
+
+    closed = []
+
+    class Closing(LocalFolderStore):  # 끝나면 저장소를 닫는다(MCP 판이면 서버가 꺼진다)
+        def close(self):
+            closed.append(self.root.name)
+    api._open_store = Closing
+    api.start(run_params())
+    assert [e for e in finish(api)["events"] if e["kind"] == "job_end"][0]["status"] == "done"
+    assert closed == ["시험"]
+
+
+@pytest.mark.skipif(not os.environ.get(NODE_DIR_ENV), reason=f"{NODE_DIR_ENV} 에 서버가 든 Node 폴더를 주면 돈다")
+def test_whole_run_goes_through_the_real_mcp_server(run_env):
+    """기본값 그대로(진짜 filesystem MCP 서버) 강의 한 편을 만들고 파일이 강의 폴더에 남는다."""
+    api, folder = run_env
+    api._open_store, api._files_problem = open_mcp_store, mcp_store_problem
+    api._make_client = lambda settings, model: agent_script()
+    assert api.start(run_params())["ok"]
+    end = [e for e in finish(api, 60)["events"] if e["kind"] == "job_end"][0]
+    assert end["status"] == "done" and end["files"] == ["노트_fake.md", "노트_fake.html", "문제_fake.json"]
+    assert (folder / "노트_fake.md").read_text(encoding="utf-8").startswith("#")
+    assert json.loads((folder / "문제_fake.json").read_text(encoding="utf-8"))["questions"]
+
+
 def test_client_error_is_shown_with_key_hint(run_env):
     api, folder = run_env
 
@@ -320,6 +369,10 @@ def test_note_stats_counts_page_refs_and_audio_only_lines():
             "- 강의에서 한 말: \"이건 중요해요\" [12:40]\n- 예시: 여행 예약 [05:40]\n- **강조** 시험에 나옴\n\n"
             "## 교수님 강조\n- 범위 (p.3~5)\n")
     assert note_stats(note) == {"pages": [3, 4, 12, 5], "has_pdf": True, "pdf_refs": 2, "audio_only": 1}
+    # 쪽수가 붙은 줄 수는 html 노트의 'PDF 쪽수로 확인'과 같은 규칙 — 인용·예시 줄은 쪽수가 있어도 세지 않고 강조 줄은 센다
+    more = note.replace('"이건 중요해요" [12:40]', '"이건 중요해요" (p.3) [12:40]').replace(
+        "여행 예약 [05:40]", "여행 예약 (p.4)").replace("**강조** 시험에 나옴", "**강조** 시험에 나옴 (p.12)")
+    assert note_stats(more)["pdf_refs"] == 3 and note_stats(more)["audio_only"] == 1
     # PDF 없이 만든 노트는 '녹음만 근거'를 세지 않는다
     assert note_stats(note.replace("PDF 강의.pdf (12쪽)", "PDF 없음 — 쪽수 대조 생략"))["audio_only"] == 0
 
@@ -403,7 +456,6 @@ def test_open_html_opens_only_the_note_in_the_lecture_folder(tmp_path):
 
 
 def test_open_html_refuses_link_out_of_the_folder(tmp_path):
-    import os
     opened = []
     api = Api(settings_file=tmp_path / "s.json", root=tmp_path / "강의들", environ={}, open_file=opened.append)
     folder = api._folder("링크")

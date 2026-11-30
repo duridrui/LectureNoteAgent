@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from . import stt
-from .agent.lecture import LectureJob, count_types, note_file, run_lecture
+from .agent.lecture import MAX_TOOL_CALLS, LectureJob, count_types, note_file, run_lecture
 from .agent.loop import AgentEvent, AgentResult
 from .agent.prompts import GRADE_SYSTEM
 from .llm import LLMError, Message, make_client
@@ -39,7 +39,7 @@ from .note_html import PAGE_REF, line_kind
 from .pdf import PdfError, load_pdf, page_count, render_page_png
 from .paths import data_root, safe_folder_name
 from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
-from .store import LocalFolderStore
+from .store import ConfirmFn, FolderStore, StoreError, mcp_store_problem, open_mcp_store
 from .stt import AUDIO_EXTS
 from .transcript import TRANSCRIPT_FILE
 
@@ -89,10 +89,12 @@ class Api:
                  audio_duration: Callable[[Path], float] = stt.audio_duration,
                  client_factory: Callable[..., Any] = make_client,
                  lecture_runner: Callable[..., AgentResult] = run_lecture,
-                 clock: Callable[[], float] = time.monotonic, max_tool_calls: int = 32,
-                 open_file: Callable[[Path], None] = _open_in_browser):
-        # 도구 호출 한도 32: 실제 강의 한 편에 23번쯤 쓰므로, 구간 하나를 다시 만들거나
-        # 파일을 한 번 더 읽어도 문제 저장 전에 한도에 닿지 않게 여유를 둔다.
+                 clock: Callable[[], float] = time.monotonic, max_tool_calls: int = MAX_TOOL_CALLS,
+                 open_file: Callable[[Path], None] = _open_in_browser,
+                 open_store: Callable[[Path, ConfirmFn], FolderStore] = open_mcp_store,
+                 files_problem: Callable[[], str] = mcp_store_problem):
+        # open_store: 강의 폴더에 닿는 길 — filesystem MCP 서버를 띄워 연다(시험에서는 Node 없이 도는 판을 끼운다).
+        # files_problem: 그 서버를 띄울 수 없는 이유(없으면 빈 글) — 시작 전에 물어본다.
         self._settings_file = settings_file or settings_path()
         self._root = root or data_root()
         self._pick = pick
@@ -108,6 +110,8 @@ class Api:
         self._clock = clock
         self._max_calls = max_tool_calls
         self._open_file = open_file
+        self._open_store = open_store
+        self._files_problem = files_problem
         # 실행 상태 — 작업 스레드와 화면 호출이 함께 만지므로 _lock 으로 지킨다
         self._lock = threading.Lock()
         self._events: list[dict[str, Any]] = []
@@ -202,6 +206,8 @@ class Api:
             if req["model"] == "ollama" and not self._probe(s.ollama_url):
                 return self._not_started({"ok": False, "error": f"Ollama가 켜져 있지 않아요({s.ollama_url}). "
                                                                 "Ollama를 켜고 다시 눌러 주세요."})
+            if problem := self._files_problem():  # 파일 도구(MCP 서버)를 띄울 Node.js·서버가 있는가
+                return self._not_started({"ok": False, "error": problem})
         except Exception:
             self._not_started({})
             raise
@@ -272,7 +278,18 @@ class Api:
         except LLMError as e:
             self._emit("job_start", model=model, label=label, tools=[])
             return self._job_end(model, label, "failed", str(e), t0, [], ""), False
-        store = LocalFolderStore(folder, confirm_overwrite=self._confirm_overwrite)
+        try:
+            store = self._open_store(folder, self._confirm_overwrite)
+        except StoreError as e:  # 파일 도구(MCP 서버)가 뜨다 실패 — 이유를 진행 화면에 보인다
+            self._emit("job_start", model=model, label=label, tools=[])
+            return self._job_end(model, label, "failed", str(e), t0, [], ""), False
+        try:
+            return self._with_store(model, label, req, s, folder, client, store, t0)
+        finally:
+            store.close()  # MCP 서버를 끈다
+
+    def _with_store(self, model: str, label: str, req: dict[str, Any], s: Settings, folder: Path,
+                    client: Any, store: FolderStore, t0: float) -> tuple[str, bool]:
         job = LectureJob(req["title"], store, client, s, audio=req["audio"], pdf=req["pdf"],
                          on_progress=self._on_stt, cancelled=self._cancel.is_set)
         with self._lock:
@@ -632,9 +649,9 @@ def _parse_grade(text: str) -> dict[str, Any]:
 
 
 def note_stats(note: str) -> dict[str, Any]:
-    """노트에서 쪽수 표시가 붙은 쪽 목록과, '개념 정리'에서 쪽수 없는(녹음만 근거) 줄 수를 센다.
-    녹음만 근거는 PDF 를 넣고 만든 노트일 때만, 설명 문장만 센다 — '강의에서 한 말:'·'예시:' 줄과
-    '**강조**' 줄은 세지 않는다(양식: docs/design.md 5.4, html 노트와 같은 규칙)."""
+    """노트에서 쪽수 표시가 붙은 쪽 목록과, '개념 정리'에서 쪽수가 붙은 줄·쪽수 없는(녹음만 근거) 줄 수를 센다.
+    html 노트의 숫자와 같은 규칙이다(양식: docs/design.md 5.4) — '강의에서 한 말:'·'예시:' 줄은 어느 쪽에도 세지 않는다.
+    쪽수가 붙은 줄은 설명 문장과 '**강조**' 줄을, 녹음만 근거는 PDF 를 넣고 만든 노트의 설명 문장만 센다."""
     pages: list[int] = []
     for m in PAGE_REF.finditer(note):
         for n in re.findall(r"\d+", m.group()):
@@ -647,9 +664,10 @@ def note_stats(note: str) -> dict[str, Any]:
         if line.startswith("## "):
             section = line[3:].strip()
         elif section == "개념 정리" and (m := re.match(r"\s*[-*] (.*)", line)):
-            if PAGE_REF.search(line):
+            kind = line_kind(m.group(1))
+            if kind in ("plain", "star") and PAGE_REF.search(line):
                 with_ref += 1
-            elif has_pdf and line_kind(m.group(1)) == "plain":
+            elif has_pdf and kind == "plain" and not PAGE_REF.search(line):
                 audio_only += 1
     return {"pages": pages, "has_pdf": has_pdf, "pdf_refs": with_ref, "audio_only": audio_only}
 

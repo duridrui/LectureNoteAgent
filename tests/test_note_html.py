@@ -123,6 +123,8 @@ def test_questions_are_hidden_when_printing():
     assert '<section id="s-4" class="quiz">' in page
     print_css = re.search(r"@media print\{(.*)\}", page).group(1)
     assert ".nt .quiz{display:none!important}" in print_css
+    # 접어 둔 받아쓰기 원문도 인쇄에 넣지 않는다(펼쳐 두었어도)
+    assert ".nt details{display:none!important}" in print_css and "details{display:block}" not in print_css
 
 
 def test_audio_only_lines_look_like_normal_lines():

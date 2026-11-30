@@ -51,6 +51,29 @@ def test_server_error_reaches_caller_without_the_full_path(files, tmp_path):
     assert str(tmp_path.resolve()) not in str(e.value)  # 사용자 폴더 전체 경로는 지운다
 
 
+def test_failed_listing_stops_the_write_instead_of_overwriting(log, tmp_path):
+    """목록을 못 읽으면 '파일이 없다'가 아니라 '모른다'다 — 묻지 않고 덮어쓰지 않도록 쓰기를 멈춘다."""
+    (tmp_path / "노트.md").write_text("처음", encoding="utf-8")
+    asked = []
+    for broken in ({"error": "EACCES: permission denied, scandir '/x/ENOENT: y'"}, {"reply": "[FILE] 가.md\n알 수 없는 줄"},
+                   {"reply": "[LINK] 노트.md"}):
+        with McpFiles(fake_filesystem_server(log, listing=broken)) as files:
+            store = McpFolderStore(tmp_path, files, lambda p: asked.append(p) or True)
+            with pytest.raises(StoreError):
+                store.write_text("노트.md", "덮어씀")
+            assert store.exists("노트.md") is False  # exists 는 예외 대신 False — 쓰기 길은 위처럼 멈춘다
+    assert (tmp_path / "노트.md").read_text(encoding="utf-8") == "처음" and asked == [] and "write_file" not in log
+
+
+def test_missing_parent_folder_means_new_file(files, tmp_path):
+    store = McpFolderStore(tmp_path, files)  # 덮어쓰기는 늘 거절 — 새 파일이라 묻지 않고 쓴다
+    assert store.exists("없는폴더/노트.md") is False
+    assert store.write_text("없는폴더/노트.md", "새 글") is True
+    (tmp_path / "파일.md").write_text("x", encoding="utf-8")
+    with pytest.raises(StoreError):  # 파일 아래에는 쓸 수 없다 — 서버가 거절한 이유가 그대로 온다
+        store.write_text("파일.md/노트.md", "x")
+
+
 def test_start_fails_clearly_when_server_lacks_a_tool(log):
     with pytest.raises(McpError, match="write_file"):
         McpFiles(fake_filesystem_server(log, without=("write_file",)))
