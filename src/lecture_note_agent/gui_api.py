@@ -32,7 +32,8 @@ from typing import Any
 from . import stt
 from .agent.lecture import LectureJob, note_file, run_lecture
 from .agent.loop import AgentEvent, AgentResult
-from .llm import LLMError, make_client
+from .agent.prompts import GRADE_SYSTEM
+from .llm import LLMError, Message, make_client
 from .pdf import PdfError, load_pdf, page_count, render_page_png
 from .paths import data_root, safe_folder_name
 from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
@@ -51,6 +52,8 @@ KEY_FIELDS = {"claude": "claude_api_key", "groq": "groq_api_key"}
 
 # 노트의 쪽수 표시: (p.12) · (p.3, p.5) · (p.3~5)
 PAGE_REF = re.compile(r"\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)")
+GRADE_MAX = 5  # 문제마다 5점
+GRADE_TOKENS = 4000  # 채점 한 번의 출력 한도 — 생각(thinking)도 이 한도를 써서 800 으로는 JSON 이 끊겼다
 PAGE_PX = 1200  # 쪽 그림 폭 — 창을 키우면 PDF 칸도 커지므로(최대 640, 화면 확대 포함) 넉넉히 그려 또렷하게
 
 PickFn = Callable[[str], "str | None"]  # "audio" | "pdf" → 고른 경로(취소하면 None)
@@ -379,6 +382,31 @@ class Api:
             return {"ok": False, "error": str(e)}
         return {"ok": True, "page": n, "png": base64.b64encode(png).decode("ascii")}
 
+    # ── 채점 (화면에만 보이고 파일로 저장하지 않음) ─────────────
+    def grade(self, title: str, model: str, index: int, answer: str) -> dict[str, Any]:
+        """객관식은 앱이 정답 보기와 맞춰 보고, 단답형·서술형은 노트를 만든 모델에게 한 번 묻는다."""
+        if model not in MODELS:
+            return {"ok": False, "error": "모델을 알 수 없어요."}
+        questions, err = _load_questions(self._folder(str(title or "").strip()) / f"문제_{_file_key(model)}.json")
+        try:
+            q = questions[int(index)]
+        except (TypeError, ValueError, IndexError):
+            return {"ok": False, "error": err or "문제를 찾을 수 없어요."}
+        answer = str(answer or "").strip()
+        if q.get("type") == "객관식" and q.get("choices"):
+            return _grade_choice(q, answer)
+        if not answer:
+            return {"ok": False, "error": "답을 적어 주세요."}
+        try:
+            client = self._make_client(self._settings(), model)
+            reply = client.chat(GRADE_SYSTEM, [Message(role="user", text=_grade_prompt(q, answer))], None,
+                                max_tokens=GRADE_TOKENS)
+        except LLMError as e:
+            return {"ok": False, "error": str(e)}
+        if reply.stop == "length":  # 생각에 한도를 다 쓰면 JSON 이 끊긴다 — '읽지 못함' 대신 이유를 알린다
+            return {"ok": False, "error": "채점 답이 출력 한도에서 끊겼어요. 한 번 더 눌러 주세요."}
+        return _parse_grade(reply.text)
+
     # ── 설정 서랍: 키 저장 ──────────────────────────────────────
     def save_key(self, provider: str, key: str) -> dict[str, Any]:
         """명령줄 set-key 와 같은 파일·같은 칸에 저장한다. 저장한 키는 돌려보내지 않는다."""
@@ -454,6 +482,76 @@ def _load_questions(path: Path) -> tuple[list[dict[str, Any]], str]:
     except (ValueError, OSError):
         return [], f"{path.name} 을 읽지 못했어요(형식이 깨짐)."
     return [q for q in items if isinstance(q, dict) and q.get("question")], ""
+
+
+_CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩"
+
+
+def _choice_text(text: str) -> str:
+    """보기 앞 번호('1)', '①', '(2)', '3.')를 떼고 공백을 줄인다 — 정답·보기를 글자로 맞춰 볼 때."""
+    t = re.sub(r"^\s*(?:\(?\d+[.)]|[①-⑩])\s*", "", str(text)).strip()
+    return re.sub(r"\s+", " ", t).lower()
+
+
+def _correct_choice(q: dict[str, Any]) -> int | None:
+    """정답 칸이 보기 글자·'2'·'②'·'2번' 중 무엇으로 적혀 있든 보기 번호(0부터)를 찾는다."""
+    choices = [_choice_text(c) for c in q["choices"]]
+    ans = str(q.get("answer") or "").strip()
+    if _choice_text(ans) in choices:
+        return choices.index(_choice_text(ans))
+    m = re.match(r"^\(?(\d+)\s*(?:번|[.)])?", ans) or None
+    n = int(m.group(1)) if m else (_CIRCLED.index(ans[0]) + 1 if ans and ans[0] in _CIRCLED else 0)
+    if 1 <= n <= len(choices):
+        return n - 1
+    hits = [i for i, c in enumerate(choices) if c and c in _choice_text(ans)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _grade_choice(q: dict[str, Any], answer: str) -> dict[str, Any]:
+    try:
+        picked = int(answer)
+    except ValueError:
+        return {"ok": False, "error": "보기를 하나 고르세요."}
+    if not 0 <= picked < len(q["choices"]):
+        return {"ok": False, "error": "보기를 하나 고르세요."}
+    right = _correct_choice(q)
+    if right is None:  # 정답 칸에서 보기 번호를 못 찾으면 글자로만 맞춰 본다
+        ok = _choice_text(q["choices"][picked]) == _choice_text(q.get("answer", ""))
+        right_text = str(q.get("answer", ""))
+    else:
+        ok = picked == right
+        right_text = f"{right + 1}번 {q['choices'][right]}"
+    reason = "정답 보기를 골랐어요." if ok else f"고른 보기는 {picked + 1}번, 정답은 {right_text}이에요."
+    return {"ok": True, "by": "app", "score": GRADE_MAX if ok else 0, "max": GRADE_MAX,
+            "criteria": [{"text": "정답 보기 고르기", "ok": ok, "reason": reason}], "feedback": ""}
+
+
+def _grade_prompt(q: dict[str, Any], answer: str) -> str:
+    return (f"[문제]\n{q.get('question', '')}\n\n[모범 답안]\n{q.get('answer', '')}\n\n"
+            f"[채점 기준]\n{q.get('rubric', '')}\n\n[학생 답]\n{answer[:3000]}")
+
+
+def _parse_grade(text: str) -> dict[str, Any]:
+    """모델 답에서 JSON 을 꺼내 다듬는다. 형식이 틀리면 다시 눌러 달라고 한다."""
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        data = json.loads(text[start:end + 1]) if start >= 0 < end else None
+    except ValueError:
+        data = None
+    rows = data.get("criteria") if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return {"ok": False, "error": "채점 결과를 읽지 못했어요. 한 번 더 눌러 주세요."}
+    criteria = [{"text": str(r.get("text") or "").strip()[:200], "ok": r.get("ok") is True,
+                 "reason": str(r.get("reason") or "").strip()[:200]}
+                for r in rows[:6] if isinstance(r, dict) and str(r.get("text") or "").strip()]
+    if not criteria:
+        return {"ok": False, "error": "채점 결과를 읽지 못했어요. 한 번 더 눌러 주세요."}
+    try:
+        score = int(data.get("score"))
+    except (TypeError, ValueError):  # 점수를 빠뜨리면 맞은 항목 비율로
+        score = round(GRADE_MAX * sum(c["ok"] for c in criteria) / len(criteria))
+    return {"ok": True, "by": "model", "score": max(0, min(GRADE_MAX, score)), "max": GRADE_MAX,
+            "criteria": criteria, "feedback": str(data.get("feedback") or "").strip()[:300]}
 
 
 def note_stats(note: str) -> dict[str, Any]:

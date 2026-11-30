@@ -333,3 +333,74 @@ def test_pdf_page_renders_png(env):
     r = api.pdf_page(1)
     assert r["ok"] and base64.b64decode(r["png"]).startswith(b"\x89PNG\r\n\x1a\n")
     assert "없는 쪽" in api.pdf_page(2)["error"] and api.pdf_page("x")["ok"] is False
+
+
+# ── 채점 ──────────────────────────────────────────────────────
+MC = {"type": "객관식", "question": "도구를 고르는 주체는?", "choices": ["사람", "LLM", "운영체제"], "answer": "②",
+      "rubric": "LLM 을 고르면 정답"}
+ESSAY = {"type": "서술형", "question": "Workflow와 Agent의 차이를 쓰시오.",
+         "answer": "Workflow는 정해진 순서, Agent는 LLM이 도구와 순서를 고른다.",
+         "rubric": "Workflow=정해진 순서; Agent=LLM이 고름; 상황에 따라 순서가 바뀜"}
+
+
+@pytest.fixture
+def quiz_env(run_env):
+    api, folder = run_env
+    data = {"lecture": "시험", "model": "Claude Haiku 5.5", "questions": [MC, ESSAY]}
+    (folder / "문제_claude.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return api, folder
+
+
+def test_grade_multiple_choice_is_checked_by_app_without_llm(quiz_env):
+    api, folder = quiz_env
+
+    def no_llm(settings, model):
+        raise AssertionError("객관식은 LLM 을 부르지 않습니다")
+    api._make_client = no_llm
+    right = api.grade("시험", "claude", 0, "1")  # 보기 번호는 0부터 — 1 은 'LLM'
+    assert right["ok"] and right["by"] == "app" and right["score"] == right["max"] == 5
+    assert right["criteria"][0]["ok"] is True
+    wrong = api.grade("시험", "claude", 0, "0")
+    assert wrong["score"] == 0 and not wrong["criteria"][0]["ok"] and "정답은 2번 LLM" in wrong["criteria"][0]["reason"]
+    assert api.grade("시험", "claude", 0, "")["ok"] is False
+    assert api.grade("시험", "claude", 0, "9")["ok"] is False
+    assert api.grade("시험", "claude", 7, "1")["ok"] is False
+
+
+def test_grade_essay_asks_the_selected_model_once(quiz_env):
+    api, folder = quiz_env
+    out = {"criteria": [{"text": "Workflow=정해진 순서", "ok": True, "reason": "정해진 순서라고 씀"},
+                        {"text": "상황에 따라 순서가 바뀜", "ok": False, "reason": "이 말이 빠짐"}],
+           "score": 3, "feedback": "상황에 따라 순서가 바뀐다는 점을 더하세요."}
+    client = FakeClient([reply("채점 결과입니다.\n" + json.dumps(out, ensure_ascii=False))])
+    used = []
+    api._make_client = lambda settings, model: used.append(model) or client
+    r = api.grade("시험", "claude", 1, "Workflow는 순서가 정해져 있고 Agent는 LLM이 고른다.")
+    assert used == ["claude"] and len(client.seen) == 1
+    assert r["ok"] and r["by"] == "model" and r["score"] == 3 and r["max"] == 5
+    assert [c["ok"] for c in r["criteria"]] == [True, False] and r["criteria"][1]["reason"] == "이 말이 빠짐"
+    sent = client.seen[0][0].text  # 문제·모범 답안·채점 기준·학생 답을 함께 보낸다
+    assert all(part in sent for part in (ESSAY["question"], ESSAY["answer"], ESSAY["rubric"], "Agent는 LLM이 고른다"))
+    assert "JSON" in client.systems[0]
+    assert api.grade("시험", "claude", 1, "  ")["error"] == "답을 적어 주세요."
+
+
+def test_grade_essay_handles_bad_reply_and_llm_error(quiz_env):
+    api, folder = quiz_env
+    api._make_client = lambda settings, model: FakeClient([reply("점수는 3점입니다")])
+    assert "읽지 못했어요" in api.grade("시험", "claude", 1, "답")["error"]
+    api._make_client = lambda settings, model: FakeClient([LLMError("rate_limit", "잠시 뒤 다시 해 주세요.")])
+    assert api.grade("시험", "claude", 1, "답")["error"] == "잠시 뒤 다시 해 주세요."
+    # 생각에 한도를 다 써 JSON 이 끊긴 답 — 넉넉한 한도로 묻고, 끊기면 그 이유를 알린다
+    cut = FakeClient([reply('{"criteria": [{"text": "Workflow', stop="length")])
+    budgets = []
+    original = cut.chat
+    cut.chat = lambda s, m, t=None, max_tokens=4096: budgets.append(max_tokens) or original(s, m, t, max_tokens)
+    api._make_client = lambda settings, model: cut
+    assert "끊겼어요" in api.grade("시험", "claude", 1, "답")["error"] and budgets[0] >= 4000
+    # 점수를 빠뜨리면 맞은 항목 비율로, 범위 밖 점수는 0~5 로
+    rows = [{"text": "가", "ok": True, "reason": ""}, {"text": "나", "ok": False, "reason": ""}]
+    api._make_client = lambda settings, model: FakeClient([reply(json.dumps({"criteria": rows}))])
+    assert api.grade("시험", "claude", 1, "답")["score"] == 2
+    api._make_client = lambda settings, model: FakeClient([reply(json.dumps({"criteria": rows, "score": 99}))])
+    assert api.grade("시험", "claude", 1, "답")["score"] == 5

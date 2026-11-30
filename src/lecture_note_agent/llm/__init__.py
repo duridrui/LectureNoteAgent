@@ -9,7 +9,7 @@ __all__ = ["LLMClient", "LLMError", "LLMReply", "Message", "ToolCall", "ToolSpec
 
 
 def make_client(settings: Settings, model: str | None = None) -> LLMClient:
-    """model 을 주면 설정의 기본 모델 대신 그 모델(모델 비교용)."""
+    """model 을 주면 설정에 저장된 기본 모델 대신 그 모델로 만든다(화면에서 고른 모델)."""
     choice = model or settings.model
     if choice == "claude":
         from .claude import ClaudeClient

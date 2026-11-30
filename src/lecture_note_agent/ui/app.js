@@ -498,7 +498,7 @@ async function answerAsk(yes) {
 }
 
 // ── ③ 노트·문제 ───────────────────────────────────────────
-const RES = {data: null, tab: 'note', page: null, q: 0, showAns: {}, cache: {}};
+const RES = {data: null, tab: 'note', page: null, q: 0, showAns: {}, cache: {}, answers: {}, grades: {}, gradeErr: {}};
 // 노트의 쪽수 표시: (p.12) · (p.3, p.5) · (p.3~5) — gui_api.PAGE_REF 와 같은 규칙
 const PAGE_RE = /\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)/g;
 const pagesOf = ref => ref.match(/\d+/g);
@@ -506,12 +506,13 @@ const pagesOf = ref => ref.match(/\d+/g);
 async function openResult(title, model) {
   const r = await api.results(title, model);
   if (!r.ok) { notice(r.error); return; }
-  RES.data = r; RES.page = null; RES.q = 0; RES.showAns = {}; RES.cache = {};
+  RES.data = r; RES.page = null; RES.q = 0; RES.showAns = {}; RES.cache = {}; RES.answers = {}; RES.grades = {}; RES.gradeErr = {};
   UI.hasResult = true;
   $('#note').innerHTML = renderNote(r.note, r.stats.has_pdf);
   $('#note').scrollTop = 0;
   renderPdfPanel();
   renderQuiz();
+  renderGradeTab();
   show('result');
   setTab('note');
   if (r.pdf && r.stats.pages.length) selectPage(r.stats.pages[0]);
@@ -533,6 +534,7 @@ function setTab(tab) {
   $$('.tabs [role=tab]').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
   $('#tab-note').hidden = tab !== 'note';
   $('#tab-quiz').hidden = tab !== 'quiz';
+  $('#tab-grade').hidden = tab !== 'grade';
   renderTabsRight();
   renderStatus();
 }
@@ -541,7 +543,11 @@ function renderTabsRight() {
   const d = RES.data;
   if (!d) return;
   const model = `<span class="chip ${d.tier}">${TIER[d.tier]}</span><b>${esc(d.label)}</b>`;
-  $('#tabs-right').innerHTML = RES.tab === 'note' ? `<span class="cap2">모델</span>${model}` : `<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
+  const g = Object.values(RES.grades);
+  const sum = {score: g.reduce((a, x) => a + x.score, 0), max: g.reduce((a, x) => a + x.max, 0)};
+  // 합계 칩도 점수에 따라 색을 바꾼다(0점인데 초록이면 맞았다고 읽힌다)
+  const total = g.length ? `<span class="chip ${scoreCls(sum)}">채점 ${sum.score} / ${sum.max}점</span>` : '';
+  $('#tabs-right').innerHTML = RES.tab === 'note' ? `<span class="cap2">모델</span>${model}` : `${total}<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
 }
 
 function inline(t) {
@@ -633,7 +639,7 @@ function onResultClick(e) {
   const pg = e.target.closest('[data-page]');
   if (pg) { if (RES.tab !== 'note') setTab('note'); selectPage(pg.dataset.page); return; }
   const q = e.target.closest('[data-q]');
-  if (q) { RES.q = Number(q.dataset.q); renderQuiz(); }
+  if (q) { RES.q = Number(q.dataset.q); if (RES.tab !== 'quiz') setTab('quiz'); renderQuiz(); }
 }
 
 function renderQuiz() {
@@ -644,18 +650,74 @@ function renderQuiz() {
     $('#qbody').innerHTML = `<div class="empty-note">${esc(d.questions_error || '예상 문제 파일이 아직 없어요.')}</div>`;
     return;
   }
-  $('#qlist').innerHTML = qs.map((q, i) => `<button class="q${i === RES.q ? ' on' : ''}" data-q="${i}"><em>Q${i + 1}</em><span>${esc(q.question)}</span></button>`).join('');
+  $('#qlist').innerHTML = qs.map((q, i) => `<button class="q${i === RES.q ? ' on' : ''}" data-q="${i}"><em>Q${i + 1}</em><span>${esc(q.question)}</span>${qScore(i)}</button>`).join('');
   const q = qs[RES.q], show = !!RES.showAns[RES.q];
   const pages = (q.pages || []).map(n => `<button class="chip pg" data-page="${n}" title="노트의 PDF 대조로">p.${n}</button>`).join('');
+  const byChoice = isChoice(q);
   const choices = (q.choices || []).length
-    ? `<div class="choices">${q.choices.map((c, i) => `<div class="choice"><i>${i + 1}</i><span>${esc(c)}</span></div>`).join('')}</div>` : '';
+    ? `<div class="choices"${byChoice ? ' role="radiogroup" aria-label="보기"' : ''}>${q.choices.map((c, i) => byChoice
+      ? `<button class="choice${String(RES.answers[RES.q]) === String(i) ? ' sel' : ''}" data-choice="${i}" role="radio"><i>${i + 1}</i><span>${esc(c)}</span></button>`
+      : `<div class="choice"><i>${i + 1}</i><span>${esc(c)}</span></div>`).join('')}</div>` : '';
   $('#qbody').innerHTML = `
     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="chip pg">Q${RES.q + 1}</span><span class="chip">${esc(q.type)}</span>${pages}${pages ? '<span class="cap2">근거 쪽을 누르면 노트의 PDF 대조로 가요</span>' : ''}</div>
     <div class="ctt" style="font-size:17px;line-height:26px">${esc(q.question)}</div>
     ${choices}
+    ${byChoice ? '' : `<textarea id="q-answer" class="answer-box" rows="3" placeholder="내 답을 적어 보세요">${esc(RES.answers[RES.q] || '')}</textarea>`}
+    ${gradeResult(RES.q)}
     ${show ? `<div class="ans"><h6>모범 답안</h6>${esc(q.answer)}</div><div class="ans"><h6>채점 기준</h6>${esc(q.rubric)}</div>` : ''}
-    <div style="display:flex;gap:10px"><button class="btn" id="q-ans">${show ? '모범 답안 숨기기' : '모범 답안 보기'}</button><button class="btn" id="q-next"${RES.q >= qs.length - 1 ? ' disabled' : ''}>다음 문제 ▸</button></div>`;
+    <div style="display:flex;gap:10px"><button class="btn p" id="q-grade">채점하기</button><button class="btn" id="q-ans">${show ? '모범 답안 숨기기' : '모범 답안 보기'}</button><button class="btn" id="q-next"${RES.q >= qs.length - 1 ? ' disabled' : ''}>다음 문제 ▸</button></div>`;
   $('#q-ans').onclick = () => { RES.showAns[RES.q] = !show; renderQuiz(); };
   $('#q-next').onclick = () => { RES.q = Math.min(qs.length - 1, RES.q + 1); renderQuiz(); };
+  bindGrade(q);
+  renderTabsRight();
+}
+
+// ── 채점 ──────────────────────────────────────────────────
+// 객관식은 파이썬이 정답 보기와 맞춰 보고(LLM 안 부름), 단답형·서술형은 노트를 만든 모델에게 한 번 묻는다.
+// 채점 결과는 화면에만 두고 파일로 저장하지 않는다.
+const isChoice = q => q.type === '객관식' && (q.choices || []).length > 0;
+const scoreCls = g => (g.score >= g.max * 0.6 ? 'ok' : g.score > 0 ? 'warn' : 'err');
+
+function qScore(i) {
+  const g = RES.grades[i];
+  return g ? `<span class="chip ${scoreCls(g)} sc">${g.score}/${g.max}</span>` : '';
+}
+
+function gradeResult(i) {
+  if (RES.gradeErr[i]) return `<div class="gerr">${esc(RES.gradeErr[i])}</div>`;
+  const g = RES.grades[i];
+  if (!g) return '';
+  const who = g.by === 'app' ? '앱이 정답 보기와 맞춰 봤어요' : `채점 기준에 맞춰 ${esc(RES.data.label)}이(가) 매겼어요`;
+  return `<div class="card" style="padding:12px 14px">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px"><span class="chip ${scoreCls(g)}" style="height:26px;font-size:14px">${g.score} / ${g.max}점</span><span class="cap2">${who}</span></div>
+    ${g.criteria.map(c => `<div class="rub"><i style="color:var(--${c.ok ? 'ok' : 'err'})">${c.ok ? '✓' : '✗'}</i><span><b>${esc(c.text)}</b>${c.reason ? ' — ' + esc(c.reason) : ''}</span></div>`).join('')}
+    ${g.feedback ? `<div class="cap2" style="margin-top:6px;line-height:18px">${esc(g.feedback)}</div>` : ''}</div>`;
+}
+
+function bindGrade(q) {
+  const i = RES.q;
+  $$('#qbody [data-choice]').forEach(b => b.onclick = () => { RES.answers[i] = b.dataset.choice; renderQuiz(); });
+  const box = $('#q-answer');
+  if (box) box.addEventListener('input', () => { RES.answers[i] = box.value; });
+  $('#q-grade').onclick = async () => {
+    const btn = $('#q-grade');
+    btn.disabled = true;
+    btn.textContent = isChoice(q) ? '맞춰 보는 중…' : '채점하는 중…';
+    const answer = isChoice(q) ? String(RES.answers[i] ?? '') : (box ? box.value : '');
+    const r = await api.grade(RES.data.title, RES.data.model, i, answer);
+    if (r.ok) { RES.grades[i] = r; delete RES.gradeErr[i]; } else RES.gradeErr[i] = r.error;
+    if (RES.q === i && RES.tab === 'quiz') renderQuiz();
+    renderGradeTab();
+  };
+}
+
+function renderGradeTab() {
+  const qs = RES.data.questions;
+  const done = Object.keys(RES.grades).map(Number);
+  const got = done.reduce((a, i) => a + RES.grades[i].score, 0), max = done.reduce((a, i) => a + RES.grades[i].max, 0);
+  $('#gsum').innerHTML = `
+    <div><div class="ctt">채점 결과</div><div class="cap2">채점한 문제 ${done.length} / ${qs.length}개${done.length ? ` · 합계 ${got} / ${max}점` : ''} · 결과는 화면에만 보이고 파일로 저장하지 않아요</div></div>
+    ${qs.map((q, i) => `<button class="q" data-q="${i}"><em>Q${i + 1}</em><span>${esc(q.question)}</span>${qScore(i) || '<span class="chip sc">채점 전</span>'}</button>`).join('')}
+    ${qs.length ? '' : `<div class="empty-note">${esc(RES.data.questions_error || '예상 문제 파일이 아직 없어요.')}</div>`}`;
   renderTabsRight();
 }

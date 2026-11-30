@@ -131,6 +131,14 @@ label.l{font-size:12px;font-weight:600;color:var(--t2);margin-bottom:4px;display
 .choice{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--s1);font-size:14px;line-height:20px;color:var(--t2);width:100%}
 .choice i{font:700 12px var(--mono);font-style:normal;color:var(--t3)}
 .empty-note{color:var(--t3);padding:24px 0}
+button.choice:hover{background:var(--s2)}
+.choice.sel{border-color:var(--blue);background:rgba(91,140,255,.08);color:var(--t)}.choice.sel i{color:var(--blue-t)}
+.answer-box{width:100%;min-height:76px;resize:vertical;padding:10px 12px;border-radius:10px;background:var(--s2);border:1px solid var(--line2);font-size:14px;line-height:22px;outline:0;user-select:text}
+.answer-box:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(91,140,255,.25)}
+.answer-box::placeholder{color:var(--t3)}
+.rub{display:flex;gap:8px;font-size:13px;line-height:20px;color:var(--t2);margin:4px 0}.rub i{font-style:normal;font-weight:700;width:16px;flex:none}.rub b{color:var(--t);font-weight:600}
+.gerr{font-size:12px;color:var(--err)}
+.gsum{flex:1;max-width:860px;gap:8px;overflow-y:auto;padding:2px}
 
 /* ── 설정 서랍 (폭 440, 오른쪽에서) ── */
 .dim{position:absolute;inset:0;background:rgba(5,6,8,.55);z-index:5}
