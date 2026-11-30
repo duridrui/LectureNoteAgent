@@ -80,6 +80,132 @@ def test_overwrite_refused_is_reported_to_model(tmp_path):
     assert job.store.read_text("문제_fake.json") == "{}"
 
 
+def test_cut_off_or_empty_section_note_is_an_error_the_agent_retries(tmp_path):
+    """생각에 출력 한도를 다 써서 노트가 끊기거나 비면, 짧은 노트를 저장하지 않고 오류로 돌려 다시 부르게 한다."""
+    inner = [reply("### 주제\n- 중간에 끊긴 노", stop="length"),  # 끊김
+             reply(""),                                            # 빈 답
+             reply("### 주제 (00:00~10:00)\n- 온전한 노트")]
+    sent_budgets = []
+
+    def answer(system, messages):
+        if system == NOTE_SECTION_SYSTEM:
+            return inner.pop(0)
+        return script.pop(0) if script else reply("끝")  # 노트 파일이 없어 한 번 재촉받아도 끝낸다
+    script =[reply("", call("transcript_sections")),
+              reply("", call("note_section", "a", section=1)),
+              reply("", call("note_section", "b", section=1)),
+              reply("", call("note_section", "c", section=1)),
+              reply("구간 1 노트를 만들었습니다.")]
+    client = FakeClient([], default=answer)
+    original = client.chat
+    client.chat = lambda s, m, t=None, max_tokens=4096: sent_budgets.append(max_tokens) or original(s, m, t, max_tokens)
+    events = []
+    job = make_job(tmp_path, client)
+    run_lecture(job, on_event=events.append)
+    errors = [e.detail for e in events if e.kind == "tool_error"]
+    assert len(errors) == 2 and "끊겼습니다" in errors[0] and "빈 노트" in errors[1]
+    assert job.section_notes[1].endswith("온전한 노트")
+    # 구간 노트는 생각까지 들어갈 넉넉한 한도로, 에이전트 턴도 4096 보다 크게
+    assert 8000 in sent_budgets and max(sent_budgets) >= 16000
+
+
+def merging(merge_replies):
+    """구간 노트는 늘 성공하고, 합치기는 정해 둔 답을 차례로 낸다. 받은 합치기 요청도 기록한다."""
+    asked = []
+
+    def answer(system, messages):
+        if system == NOTE_SECTION_SYSTEM:
+            return reply("### 퍼셉트론 (00:00~10:00)\n- 개념 (p.1)\n- **강조** 시험에 나온다")
+        if system == MERGE_SYSTEM:
+            asked.append(messages[-1].text)
+            return merge_replies.pop(0)
+        raise AssertionError("에이전트 답은 이 시험에서 쓰지 않습니다")
+    return FakeClient([], default=answer), asked
+
+
+def test_merge_cut_off_twice_falls_back_to_joined_sections(tmp_path):
+    client, asked = merging([reply("# 노트\n- 끊", stop="length"), reply("# 노트\n- 또 끊", stop="length")])
+    job = make_job(tmp_path, client)
+    job.transcript_sections({})
+    job.note_section({"section": 1})
+    job.note_section({"section": 2})
+    out = job.merge_notes({})
+    note = job.store.read_text("노트_fake.md")
+    # 두 번째 부탁은 더 짧게 써 달라는 말을 덧붙이고, 그래도 끊기면 앱이 양식대로 이어 붙여 노트를 남긴다
+    assert len(asked) == 2 and "4,000자" in asked[1] and "4,000자" not in asked[0]
+    assert "이어 붙임" in out and job.written == {"노트_fake.md"}
+    for part in ("## 한눈에 요약", "## 개념 정리", "## 교수님 강조", "## 시간순 흐름", "- **강조** 시험에 나온다", "(p.1)"):
+        assert part in note
+
+
+def test_merge_cut_once_then_shorter_merge_is_saved(tmp_path):
+    client, asked = merging([reply("# 노트\n- 끊", stop="length"), reply("# 시험 강의 노트\n\n## 한눈에 요약\n- 짧게")])
+    job = make_job(tmp_path, client)
+    job.transcript_sections({})
+    job.note_section({"section": 1})
+    job.note_section({"section": 2})
+    assert "더 짧게" in job.merge_notes({})
+    assert "- 짧게" in job.store.read_text("노트_fake.md")
+
+
+def test_old_files_do_not_count_as_done(tmp_path):
+    """폴더에 예전 노트·문제가 있어도 이번에 저장하지 않고 끝나면 '다 함'이 아니다."""
+    client = dispatching([reply("", call("list_directory")), reply("이미 있습니다."), reply("그래도 끝냅니다.")])
+    job = make_job(tmp_path, client)
+    job.store.write_text("노트_fake.md", "# 예전 노트")
+    job.store.write_text("문제_fake.json", "{}")
+    res = run_lecture(job)
+    assert res.status == "incomplete" and "에이전트가 저장하지 않고 끝냄" in res.error
+    assert "이번 실행에서 아직" in client.seen[2][-1].text  # 한 번은 재촉받는다
+
+
+def test_declined_note_stops_before_questions(tmp_path):
+    """노트 덮어쓰기를 거절하면 그 실행을 멈춘다 — 문제 파일은 만들지도, 다시 묻지도 않는다."""
+    client = dispatching([
+        reply("", call("transcript_sections")),
+        reply("", call("note_section", "a", section=1), call("note_section", "b", section=2)),
+        reply("", call("merge_notes")),
+        reply("", call("save_questions", questions=[Q])),  # 불리면 안 되는 단계
+        reply("끝"),
+    ])
+    job = make_job(tmp_path, client)  # 덮어쓰기 질문에 '아니요'
+    job.store.write_text("노트_fake.md", "# 예전 노트")
+    job.store.write_text("문제_fake.json", "{}")
+    res = run_lecture(job)
+    assert res.status == "incomplete" and "노트_fake.md: 덮어쓰지 않기로 해 저장하지 않음" in res.error
+    assert "문제_fake.json: 노트를 덮어쓰지 않기로 해 여기서 멈춤" in res.error
+    assert job.written == set() and job.declined == {"노트_fake.md"}  # 문제 파일은 묻지 않았다
+    assert job.store.read_text("노트_fake.md") == "# 예전 노트" and job.store.read_text("문제_fake.json") == "{}"
+    assert res.tool_calls == 4  # merge_notes 다음 save_questions 는 부르지 않음
+
+
+def test_declined_questions_still_ends_normally(tmp_path):
+    """문제 파일만 거절하면 노트는 저장되고 그대로 끝난다(멈춤은 노트 거절일 때만)."""
+    client = dispatching([
+        reply("", call("transcript_sections")),
+        reply("", call("note_section", "a", section=1), call("note_section", "b", section=2)),
+        reply("", call("merge_notes")),
+        reply("", call("save_questions", questions=[Q])),
+        reply("문제는 덮어쓰지 못했습니다."),
+    ])
+    job = make_job(tmp_path, client)
+    job.store.write_text("문제_fake.json", "{}")
+    res = run_lecture(job)
+    assert res.status == "incomplete" and res.error == "문제_fake.json: 덮어쓰지 않기로 해 저장하지 않음"
+    assert job.written == {"노트_fake.md"}
+
+
+def test_at_most_ten_questions(tmp_path):
+    job = make_job(tmp_path, dispatching([]))
+    with pytest.raises(ToolError, match="10개까지"):
+        job.save_questions({"questions": [Q] * 12})
+    assert job.failures == {}  # 도구를 직접 불렀으니 이유는 도구 목록을 거칠 때만 남는다
+    run = next(t.run for t in job.tools() if t.spec.name == "save_questions")
+    with pytest.raises(ToolError):
+        run({"questions": [Q] * 11})
+    assert "10개까지" in job.failures["문제_fake.json"]
+
+
 def test_needs_audio_or_transcript(tmp_path):
     job = LectureJob("빈 강의", LocalFolderStore(tmp_path / "빈"), dispatching([]), Settings())
     with pytest.raises(ValueError, match="전사.txt"):

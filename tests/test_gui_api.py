@@ -1,10 +1,14 @@
 """화면 다리(gui_api.Api) 시험 — 창·네트워크 없이 가짜 함수만 끼워 돌린다."""
 
 import json
+import time
 
 import pytest
+from fakes import FakeClient, call, reply
 
+from lecture_note_agent.agent.prompts import MERGE_SYSTEM, NOTE_SECTION_SYSTEM
 from lecture_note_agent.gui_api import Api
+from lecture_note_agent.llm import LLMError
 from lecture_note_agent.settings import load_settings
 
 CLAUDE_KEY = "sk-ant-api03-SECRETSECRET"
@@ -102,3 +106,180 @@ def test_pick_pdf_counts_pages(env):
     picks["pdf"] = str(path)
     r = api.pick_file("pdf")
     assert r["ok"] and r["pages"] == 2 and "스캔본" in r["warn"]
+
+
+# ── 진행: 가짜 LLM 으로 끝까지 돌리기 ─────────────────────────
+TRANSCRIPT = "# 시험\n[00:00] 신경망 소개\n[05:00] 퍼셉트론은 시험에 나옵니다\n[10:50] 역전파\n[15:00] 기울기\n"
+Q = {"type": "단답형", "question": "역전파란?", "answer": "기울기를 뒤로 전달", "rubric": "기울기·뒤로 전달 언급",
+     "pages": [3]}
+NOTE = "# 시험 강의 노트\n\n## 한눈에 요약\n- 신경망 기초\n\n## 개념 정리\n- 퍼셉트론 (p.3)\n- 역전파\n\n## 교수님 강조\n- 퍼셉트론은 시험에 나온다"
+
+
+def agent_script(on_agent=None):
+    """구간 노트·합치기 호출은 지시문으로 구별해 답하고, 에이전트에게는 정해 둔 순서로 답한다."""
+    script = [
+        reply("", call("list_directory")),
+        reply("", call("transcript_sections")),
+        reply("구간이 두 개라 차례로 정리합니다.", call("note_section", "a", section=1), call("note_section", "b", section=2)),
+        reply("", call("merge_notes")),
+        reply("", call("save_questions", questions=[Q])),
+        reply("노트와 문제를 저장했습니다."),
+    ]
+
+    def answer(system, messages):
+        if system == NOTE_SECTION_SYSTEM:
+            return reply("### 주제 (00:00~05:00)\n- 개념 (p.3)")
+        if system == MERGE_SYSTEM:
+            return reply(NOTE)
+        if on_agent:
+            on_agent(len(script))
+        return script.pop(0) if script else reply("끝")
+    return FakeClient([], default=answer)
+
+
+@pytest.fixture
+def run_env(env):
+    api, tmp_path, audio, picks = env
+    folder = tmp_path / "강의들" / "시험"
+    folder.mkdir(parents=True)
+    (folder / "전사.txt").write_text(TRANSCRIPT, encoding="utf-8")
+    return api, folder
+
+
+def finish(api, timeout=5.0):
+    api._thread.join(timeout)
+    assert not api._thread.is_alive(), "작업이 끝나지 않았습니다"
+    return api.poll(0)
+
+
+def run_params(**kw):
+    return {"title": "시험", "stt": "local", "model": "ollama", **kw}
+
+
+def test_start_runs_agent_and_reports_events(run_env):
+    api, folder = run_env
+    client = agent_script()
+    api._make_client = lambda settings, model: client
+    r = api.start(run_params())
+    assert r["ok"] and r["folder"] == str(folder)
+    out = finish(api)
+    kinds = [e["kind"] for e in out["events"]]
+    assert kinds[0] == "job_start" and kinds[-2:] == ["job_end", "all_done"]
+    assert out["events"][0]["tools"] and "transcribe_audio" not in out["events"][0]["tools"]
+    tools = [e["tool"] for e in out["events"] if e["kind"] == "tool_end"]
+    assert tools == ["list_directory", "transcript_sections", "note_section", "note_section", "merge_notes",
+                     "save_questions"]
+    assert any(e["kind"] == "say" and "차례로" in e["detail"] for e in out["events"])
+    end = out["events"][-2]
+    assert end["status"] == "done" and end["files"] == ["노트_fake.md", "문제_fake.json"]
+    assert out["events"][-1]["made"] and out["events"][-1]["status"] == "done" and not out["running"]
+    assert out["progress"]["frac"] == 1.0 and all(p["done"] for p in out["progress"]["plan"])
+    # since 뒤의 알림만 다시 받는다
+    assert api.poll(out["next"])["events"] == [] and api.poll(3)["events"][0]["seq"] == 3
+
+
+def test_start_refuses_bad_input_and_ollama_off(run_env):
+    api, folder = run_env
+    assert "강의 이름" in api.start(run_params(title=""))["error"]
+    api._probe = lambda url: False
+    assert "Ollama가 켜져 있지 않아요" in api.start(run_params())["error"]
+    assert api._thread is None
+
+
+def test_client_error_is_shown_with_key_hint(run_env):
+    api, folder = run_env
+
+    def broken(settings, model):
+        raise LLMError("auth", "Claude API 키가 맞지 않습니다.")
+    api._make_client = broken
+    api.start(run_params())
+    end = [e for e in finish(api)["events"] if e["kind"] == "job_end"][0]
+    assert end["status"] == "failed" and end["need_key"] and "키" in end["error"]
+
+
+def test_agent_giving_up_with_old_files_is_not_done(run_env):
+    """예전 노트·문제가 폴더에 있고 에이전트가 아무것도 저장하지 않고 끝내면 — 실패로 보이고,
+    사용자가 거절한 것이 아니므로 '덮어쓰지 않아…'(old_note)도 아니다."""
+    api, folder = run_env
+    (folder / "노트_fake.md").write_text("# 예전 노트", encoding="utf-8")
+    (folder / "문제_fake.json").write_text("{}", encoding="utf-8")
+    api._make_client = lambda settings, model: FakeClient([reply("이미 있으니 끝냅니다."), reply("끝")])
+    api.start(run_params())
+    out = finish(api)
+    end = [e for e in out["events"] if e["kind"] == "job_end"][0]
+    assert end["status"] == "incomplete" and "에이전트가 저장하지 않고 끝냄" in end["error"]
+    assert end["files"] == [] and end["kept"] == [] and end["old_note"] == ""
+    assert not out["events"][-1]["made"] and out["progress"]["frac"] < 1.0
+
+
+def test_cancel_stops_the_agent(run_env):
+    api, folder = run_env
+    api._make_client = lambda settings, model: agent_script(on_agent=lambda left: left == 4 and api.cancel())
+    api.start(run_params())
+    out = finish(api)
+    ends = [e for e in out["events"] if e["kind"] == "job_end"]
+    assert len(ends) == 1 and ends[0]["status"] == "cancelled" and ends[0]["files"] == []
+    assert out["events"][-1]["cancelled"] and not out["events"][-1]["made"]
+    assert not (folder / "노트_fake.md").exists()
+
+
+def test_progress_bar_matches_step_count(run_env):
+    """'n / 4 단계'와 막대가 어긋나지 않게 — 네 단계가 1/4씩, 진행 중인 단계만 그 안에서 조금씩."""
+    api, folder = run_env
+    api._job = {"model": "ollama", "label": "Ollama Qwen", "transcribe": False, "stt": 0.0, "split": True,
+                "sections": [9, 10], "merged": False, "saved": False}
+    p = api._progress()
+    done = sum(x["done"] for x in p["plan"])
+    assert done == 1 and done / 4 <= p["frac"] < (done + 1) / 4
+
+
+def wait_ask(api, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        ask = api.poll(0)["ask"]
+        if ask:
+            return ask
+        time.sleep(0.02)
+    raise AssertionError("덮어쓰기 질문이 오지 않았습니다")
+
+
+@pytest.mark.parametrize("overwrite", [True, False])
+def test_existing_note_asks_before_overwrite(run_env, overwrite):
+    api, folder = run_env
+    (folder / "노트_fake.md").write_text("옛 노트", encoding="utf-8")
+    api._make_client = lambda settings, model: agent_script()
+    api.start(run_params())
+    ask = wait_ask(api)
+    assert ask["file"] == "노트_fake.md"
+    assert api.answer_overwrite(ask["id"] + 1, True)["ok"] is False  # 다른 질문 번호는 무시
+    assert api.answer_overwrite(ask["id"], overwrite)["ok"]
+    out = finish(api)
+    note = (folder / "노트_fake.md").read_text(encoding="utf-8")
+    end = [e for e in out["events"] if e["kind"] == "job_end"][0]
+    if overwrite:
+        assert note.startswith("# 시험 강의 노트")
+        assert end["files"] == ["노트_fake.md", "문제_fake.json"] and end["kept"] == [] and out["events"][-1]["made"]
+    else:
+        assert note == "옛 노트"
+        assert any(e["kind"] == "tool_error" and "덮어쓰기를 거절" in e["detail"] for e in out["events"])
+        # 노트를 거절하면 그 실행은 멈춘다 — 문제 파일은 쓰지도 묻지도 않고, 옛 노트를 둔 것만 알린다
+        assert end["files"] == [] and end["kept"] == ["노트_fake.md"]
+        assert not (folder / "문제_fake.json").exists()
+        assert [e["file"] for e in out["events"] if e["kind"] == "ask"] == ["노트_fake.md"]
+        assert end["old_note"] == "노트_fake.md" and not out["events"][-1]["made"]
+        # 예전 노트가 남아도 '다 함'이 아니다 — 초록 '다 만들었어요'·꽉 찬 막대가 나오지 않게
+        assert end["status"] == "incomplete" and "덮어쓰지 않기로" in end["error"]
+        assert out["progress"]["frac"] < 1.0 and not all(p["done"] for p in out["progress"]["plan"])
+    assert out["ask"] is None
+
+
+def test_cancel_while_asking_means_no_overwrite(run_env):
+    api, folder = run_env
+    (folder / "노트_fake.md").write_text("옛 노트", encoding="utf-8")
+    api._make_client = lambda settings, model: agent_script()
+    api.start(run_params())
+    wait_ask(api)
+    api.cancel()
+    out = finish(api)
+    assert (folder / "노트_fake.md").read_text(encoding="utf-8") == "옛 노트"
+    assert [e for e in out["events"] if e["kind"] == "job_end"][0]["status"] == "cancelled"

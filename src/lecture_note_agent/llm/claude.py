@@ -12,7 +12,8 @@ from .base import LLMClient, LLMError, LLMReply, Message, ToolCall, ToolSpec, Us
 class ClaudeClient(LLMClient):
     key = "Claude"
 
-    def __init__(self, api_key: str, model: str, label: str = "Claude Haiku 5.5", timeout: float = 180):
+    # 시간 한도 300초 — 긴 노트를 합치는 호출(출력 한도 32,000토큰)도 한 번에 끝낼 수 있게
+    def __init__(self, api_key: str, model: str, label: str = "Claude Haiku 5.5", timeout: float = 300):
         if not api_key:
             raise LLMError("auth", "Claude API 키가 없습니다. 설정에서 넣어 주세요.")
         self.label = label
@@ -31,6 +32,10 @@ class ClaudeClient(LLMClient):
             kwargs["tools"] = [
                 {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools
             ]
+        elif _supports_effort(self._model):
+            # 도구 없는 짧은 일(구간 노트·합치기·채점)은 생각을 적게 하게 한다.
+            # Haiku 5.5 는 생각이 기본으로 켜져 있고 생각도 max_tokens 를 쓰므로, 생각이 길면 글이 비거나 끊긴다.
+            kwargs["output_config"] = {"effort": "low"}
         try:
             resp = self._client.messages.create(**kwargs)
         except anthropic.AuthenticationError as e:
@@ -46,6 +51,11 @@ class ClaudeClient(LLMClient):
         except anthropic.APIError as e:
             raise LLMError("other", f"Claude 오류: {e}") from e
         return from_anthropic_response(resp)
+
+
+def _supports_effort(model: str) -> bool:
+    """effort 를 받는 모델인지. 옛 모델(Claude 3·Haiku 4.5 등)은 effort 를 주면 요청을 거절한다."""
+    return not model.startswith(("claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-opus-4-1"))
 
 
 def to_anthropic_messages(messages: list[Message]) -> list[dict[str, Any]]:
@@ -78,6 +88,11 @@ def to_anthropic_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
 
 def from_anthropic_response(resp: Any) -> LLMReply:
+    """응답 → 공통 LLMReply. thinking 블록은 버리고 글·도구 호출만 남긴다.
+    출력 한도에서 끊기면 stop="length" 로 알려 부른 쪽이 짧은 글을 그대로 쓰지 않게 하고,
+    안전 거절(refusal)은 LLMError 로 바꾼다."""
+    if resp.stop_reason == "refusal":
+        raise LLMError("refused", "Claude 가 이 요청에 답하지 않았습니다(안전 거절). 다른 모델로 해 보세요.")
     texts: list[str] = []
     calls: list[ToolCall] = []
     for block in resp.content:
@@ -86,6 +101,7 @@ def from_anthropic_response(resp: Any) -> LLMReply:
         elif block.type == "tool_use":
             args = block.input if isinstance(block.input, dict) else {}
             calls.append(ToolCall(id=block.id, name=block.name, arguments=args))
-    stop = {"tool_use": "tool", "max_tokens": "length"}.get(resp.stop_reason, "end")
+    stop = {"tool_use": "tool", "max_tokens": "length", "model_context_window_exceeded": "length"}.get(
+        resp.stop_reason, "end")
     usage = Usage(getattr(resp.usage, "input_tokens", 0) or 0, getattr(resp.usage, "output_tokens", 0) or 0)
     return LLMReply(text="\n".join(texts).strip(), tool_calls=tuple(calls), stop=stop, usage=usage)

@@ -8,12 +8,18 @@ pywebview 가 이 클래스의 공개 메서드를 JS 에 window.pywebview.api.<
 - 저장된 API 키는 JS 로 돌려보내지 않는다. '설정됨' 여부와 가린 값(mask_secret)만 보낸다.
 - 키 저장은 명령줄 set-key 와 같은 설정 파일·같은 칸에 save_settings 로 한다.
 - 녹음·PDF 는 사용자가 고른 파일을 읽기만 한다.
+- 이미 있는 노트·문제 파일을 덮어쓰기 전에 화면에 물어보고, 답을 받을 때까지 작업 스레드가 기다린다.
+
+진행 화면은 start() 뒤 poll(since) 를 0.3초마다 불러 그 사이 쌓인 알림(도구 시작·끝·오류, 에이전트 말)과
+진행률을 받아 간다. 에이전트는 작업 스레드에서 돌고, 화면 스레드는 기다리지 않는다.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import threading
+import time
 import urllib.request
 from collections.abc import Callable
 from dataclasses import replace
@@ -21,9 +27,13 @@ from pathlib import Path
 from typing import Any
 
 from . import stt
+from .agent.lecture import LectureJob, note_file, run_lecture
+from .agent.loop import AgentEvent, AgentResult
+from .llm import LLMError, make_client
 from .pdf import PdfError, load_pdf
 from .paths import data_root, safe_folder_name
 from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
+from .store import LocalFolderStore
 from .stt import AUDIO_EXTS
 from .transcript import TRANSCRIPT_FILE
 
@@ -52,12 +62,18 @@ def _has_local_whisper() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
 
 
+
 class Api:
     def __init__(self, *, settings_file: Path | None = None, root: Path | None = None,
                  pick: PickFn | None = None, environ: dict[str, str] | None = None,
                  probe_ollama: Callable[[str], bool] = _probe_ollama,
                  has_local_whisper: Callable[[], bool] = _has_local_whisper,
-                 audio_duration: Callable[[Path], float] = stt.audio_duration):
+                 audio_duration: Callable[[Path], float] = stt.audio_duration,
+                 client_factory: Callable[..., Any] = make_client,
+                 lecture_runner: Callable[..., AgentResult] = run_lecture,
+                 clock: Callable[[], float] = time.monotonic, max_tool_calls: int = 32):
+        # 도구 호출 한도 32: 실제 강의 한 편에 23번쯤 쓰므로, 구간 하나를 다시 만들거나
+        # 파일을 한 번 더 읽어도 문제 저장 전에 한도에 닿지 않게 여유를 둔다.
         self._settings_file = settings_file or settings_path()
         self._root = root or data_root()
         self._pick = pick
@@ -66,6 +82,24 @@ class Api:
         self._has_local_whisper = has_local_whisper
         self._audio_duration = audio_duration
         self._pdf: Path | None = None  # 마지막으로 고른 강의 PDF(노트 화면의 쪽 그림용)
+        self._make_client = client_factory
+        self._run_lecture = lecture_runner
+        self._clock = clock
+        self._max_calls = max_tool_calls
+        # 실행 상태 — 작업 스레드와 화면 호출이 함께 만지므로 _lock 으로 지킨다
+        self._lock = threading.Lock()
+        self._events: list[dict[str, Any]] = []
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._cancel = threading.Event()
+        self._job: dict[str, Any] | None = None
+        self._ask: dict[str, Any] | None = None
+        self._ask_seq = 0
+        self._answer: bool | None = None
+        self._answered = threading.Event()
+        self._t0 = 0.0
+        self._elapsed: dict[tuple[str, str], float] = {}  # (강의 폴더, 모델 파일 이름) → 걸린 초
+        self._kept: list[str] = []  # 이번 실행에서 사용자가 덮어쓰지 않기로 한 파일
 
     # ── 상태 ────────────────────────────────────────────────────
     def state(self) -> dict[str, Any]:
@@ -127,6 +161,179 @@ class Api:
             existing = [m for m in MODELS if (folder / f"노트_{m}.md").is_file()]
         return {"ok": not problems, "problems": problems, "folder": str(folder or self._root),
                 "has_transcript": has_transcript, "existing": existing, "has_note": model in existing}
+
+    # ── 진행: 시작·알림 받기·중지·덮어쓰기 답 ───────────────────
+    def start(self, params: dict[str, Any]) -> dict[str, Any]:
+        """고른 모델로 강의 한 편을 만든다. 바로 돌아오고, 일은 작업 스레드가 한다."""
+        with self._lock:
+            if self._running:
+                return {"ok": False, "error": "이미 노트를 만들고 있어요."}
+        chk = self.check(params)
+        if not chk["ok"]:
+            return {"ok": False, "error": chk["problems"][0], "problems": chk["problems"]}
+        req = _request(params)
+        s = replace(self._settings(), stt=req["stt"])
+        if req["model"] == "ollama" and not self._probe(s.ollama_url):
+            return {"ok": False, "error": f"Ollama가 켜져 있지 않아요({s.ollama_url}). Ollama를 켜고 다시 눌러 주세요."}
+        folder = self._folder(req["title"])
+        with self._lock:
+            self._events = []
+            self._running = True
+            self._cancel.clear()
+            self._job = None
+            self._ask = None
+            self._t0 = self._clock()
+        if req["pdf"] is not None:
+            self._pdf = req["pdf"]
+        self._thread = threading.Thread(target=self._work, args=(req, s, folder), daemon=True)
+        self._thread.start()
+        return {"ok": True, "folder": str(folder)}
+
+    def poll(self, since: int = 0) -> dict[str, Any]:
+        """since 번째 뒤의 알림과 지금 진행률. 덮어쓰기 질문이 있으면 ask 에 담긴다."""
+        with self._lock:
+            since = max(0, int(since or 0))
+            events = self._events[since:]
+            return {"events": events, "next": since + len(events), "running": self._running,
+                    "progress": self._progress(), "ask": self._ask,
+                    "elapsed": round(self._clock() - self._t0, 1) if self._t0 else 0}
+
+    def cancel(self) -> dict[str, Any]:
+        self._cancel.set()
+        self._answered.set()  # 덮어쓰기 질문을 기다리던 중이면 '안 덮어씀'으로 풀어 준다
+        return {"ok": True}
+
+    def answer_overwrite(self, ask_id: int, overwrite: bool) -> dict[str, Any]:
+        with self._lock:
+            if not self._ask or self._ask["id"] != ask_id:
+                return {"ok": False}
+            self._answer = bool(overwrite)
+            self._ask = None
+        self._answered.set()
+        return {"ok": True}
+
+    # ── 작업 스레드 ─────────────────────────────────────────────
+    def _work(self, req: dict[str, Any], s: Settings, folder: Path) -> None:
+        status, made = "failed", False
+        try:
+            status, made = self._one(req["model"], req, s, folder)
+        finally:
+            # made: 이번 실행에서 노트 파일을 새로 저장했는가(덮어쓰기를 거절해 옛 노트가 남은 경우는 아님)
+            self._emit("all_done", status=status, cancelled=self._cancel.is_set(), made=made)
+            with self._lock:
+                self._running = False
+
+    def _one(self, model: str, req: dict[str, Any], s: Settings, folder: Path) -> tuple[str, bool]:
+        label = MODEL_LABELS[model]
+        will_transcribe = req["audio"] is not None and not (folder / TRANSCRIPT_FILE).is_file()
+        with self._lock:
+            self._job = {"model": model, "label": label,
+                         "transcribe": will_transcribe, "stt": 0.0, "split": False,
+                         "sections": [0, 0], "merged": False, "saved": False, "obj": None}
+            self._kept = []
+        t0 = self._clock()
+        try:
+            client = self._make_client(s, model)
+        except LLMError as e:
+            self._emit("job_start", model=model, label=label, tools=[])
+            return self._job_end(model, label, "failed", str(e), t0, [], ""), False
+        store = LocalFolderStore(folder, confirm_overwrite=self._confirm_overwrite)
+        job = LectureJob(req["title"], store, client, s, audio=req["audio"], pdf=req["pdf"],
+                         on_progress=self._on_stt, cancelled=self._cancel.is_set)
+        with self._lock:
+            self._job["obj"] = job
+        self._emit("job_start", model=model, label=label,
+                   tools=[t.spec.name for t in job.tools()], pdf=job.pdf_status())
+        try:
+            res = self._run_lecture(job, on_event=self._on_agent_event, max_tool_calls=self._max_calls)
+            status, error = res.status, res.error
+        except ValueError as e:  # 입력 문제(녹음·PDF가 사라짐 등)
+            status, error = "failed", str(e)
+        except Exception as e:  # 작업 스레드가 조용히 죽지 않게 — 무슨 일인지 화면에 보인다
+            status, error = "failed", f"예상하지 못한 오류: {type(e).__name__}: {e}"
+        self._elapsed[(str(folder), client.key)] = self._clock() - t0
+        # 있는 파일이 아니라 이번 실행에서 실제로 쓴 파일만 알린다(덮어쓰기를 거절하면 옛 파일이 그대로 남음).
+        # old_note 는 사용자가 덮어쓰기 질문에 '아니요'라고 해 예전 노트가 남은 경우에만 채운다.
+        written = [n for n in job.outputs() if n in job.written]
+        note = note_file(client)
+        old_note = note if note in job.declined and store.exists(note) else ""
+        return self._job_end(model, label, status, error, t0, written, old_note), note in written
+
+    def _job_end(self, model: str, label: str, status: str, error: str, t0: float, written: list[str],
+                 old_note: str) -> str:
+        with self._lock:
+            if status == "done" and self._job:  # 다 끝났으면 할 일 목록도 모두 끝남으로
+                n = max(self._job["sections"][1], 1)
+                self._job.update(split=True, sections=[n, n], merged=True, saved=True)
+            kept = list(self._kept)
+        # files: 이번에 쓴 파일 · kept: 사용자가 덮어쓰지 않기로 해 옛 내용이 남은 파일 · old_note: 그대로 남은 옛 노트
+        self._emit("job_end", model=model, label=label, status=status, error=error,
+                   seconds=round(self._clock() - t0), files=written, kept=kept, old_note=old_note,
+                   need_key="키" in error)
+        return status
+
+    def _emit(self, kind: str, **data: Any) -> None:
+        with self._lock:
+            self._events.append({"seq": len(self._events), "kind": kind,
+                                 "t": round(self._clock() - self._t0, 1), **data})
+
+    def _on_agent_event(self, e: AgentEvent) -> None:
+        with self._lock:
+            j = self._job
+            if j and e.kind == "tool_end":
+                job = j["obj"]
+                if e.tool in ("transcribe_audio", "transcript_sections"):
+                    j["split"] = True
+                if job is not None and e.tool in ("transcribe_audio", "transcript_sections", "note_section"):
+                    j["sections"] = [len(job.section_notes), len(job.sections)]
+                j["merged"] |= e.tool == "merge_notes"
+                j["saved"] |= e.tool == "save_questions"
+        limit = 400 if e.kind == "say" else 240
+        self._emit(e.kind, tool=e.tool, detail=e.detail[:limit], calls=e.calls)
+
+    def _on_stt(self, what: str, frac: float) -> None:
+        with self._lock:
+            if self._job:
+                self._job["stt"] = max(0.0, min(1.0, float(frac)))
+
+    def _confirm_overwrite(self, rel: str) -> bool:
+        """작업 스레드에서 불린다. 화면이 answer_overwrite 로 답할 때까지(또는 중지까지) 기다린다."""
+        with self._lock:
+            self._ask_seq += 1
+            self._ask = {"id": self._ask_seq, "file": rel}
+            self._answer = None
+            self._answered.clear()
+        self._emit("ask", file=rel)
+        while not self._answered.wait(0.2):
+            if self._cancel.is_set():
+                break
+        with self._lock:
+            self._ask = None
+            yes = bool(self._answer) and not self._cancel.is_set()
+            if not yes and not self._cancel.is_set() and rel not in self._kept:
+                self._kept.append(rel)
+        self._emit("answer", file=rel, overwrite=yes)
+        return yes
+
+    def _progress(self) -> dict[str, Any] | None:
+        """할 일 목록(끝남·대기)과 진행률. _lock 안에서 부른다."""
+        j = self._job
+        if not j:
+            return None
+        done_n, total_n = j["sections"]
+        split = 1.0 if j["split"] else (j["stt"] if j["transcribe"] else 0.0)
+        notes = done_n / total_n if total_n else 0.0
+        # 네 단계를 똑같이 1/4씩 — '2 / 4 단계'면 막대도 50%에서 다음 단계 몫만큼만 더 간다
+        frac = (split + notes + j["merged"] + j["saved"]) / 4
+        plan = [
+            {"name": "녹음을 글로 옮기기" if j["transcribe"] else "전사.txt를 구간으로 나누기", "done": split >= 1.0},
+            {"name": f"구간 노트 쓰기 ({done_n}/{total_n})" if total_n else "구간 노트 쓰기",
+             "done": bool(total_n) and done_n >= total_n},
+            {"name": "노트 합치기", "done": j["merged"]},
+            {"name": "예상 문제 만들어 저장", "done": j["saved"]},
+        ]
+        return {"model": j["model"], "label": j["label"], "frac": round(frac, 3), "plan": plan,
+                "stt": round(j["stt"], 3) if j["transcribe"] and not j["split"] else None}
 
     # ── 설정 서랍: 키 저장 ──────────────────────────────────────
     def save_key(self, provider: str, key: str) -> dict[str, Any]:

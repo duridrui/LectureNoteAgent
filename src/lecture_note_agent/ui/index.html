@@ -71,6 +71,32 @@
     </div>
   </main>
 
+  <!-- ② 진행 -->
+  <main class="screen" id="s-run" hidden>
+    <div class="ct">
+      <div class="col run-left" style="gap:8px">
+        <div style="display:flex;align-items:baseline;gap:8px"><div class="ctt">에이전트가 하는 일</div><span class="cap2" id="run-model"></span></div>
+        <div class="tl" id="steps"></div>
+      </div>
+      <div class="col run-right">
+        <div class="card" style="padding:14px 16px 8px">
+          <div style="display:flex;align-items:center;gap:8px"><div class="ctt">지금 쓰는 도구</div><span class="chip blue" id="now-chip"></span></div>
+          <div class="cap2" style="margin-top:2px">에이전트가 도구를 골라 쓰는 모습이에요</div>
+          <div class="diagram" id="diagram"></div>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <div style="display:flex;align-items:baseline;gap:8px"><div class="ctt" id="run-count"></div><div class="cap2" id="run-time">경과 00:00</div><div style="flex:1"></div><button class="btn sm" id="stop">중지</button></div>
+          <div class="bar" style="margin-top:10px"><i id="run-bar"></i></div>
+          <div class="cap2" id="run-hint" style="margin-top:8px">끝나면 자동으로 「③ 노트·문제」로 넘어가요</div>
+          <div id="run-end" hidden>
+            <div class="run-msg" id="run-msg"></div>
+            <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap" id="run-actions"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
   <!-- 아래 상태줄: 에이전트가 열 수 있는 곳(늘 보임) -->
   <footer class="sb">
     <span class="lk"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>강의 폴더 1곳만 열림 · 읽기·쓰기 · 삭제 막힘</span>
@@ -107,6 +133,14 @@
       <div class="cap2" style="margin-top:8px">강의 이름마다 이 폴더 하나만 열려요. 다른 폴더·파일은 에이전트가 볼 수 없어요.</div>
     </div>
   </aside>
+
+  <!-- 덮어쓰기 확인 (브라우저 알림창 대신 화면 안에서) -->
+  <div class="dim" id="ask-dim" hidden style="z-index:7"></div>
+  <div class="modal card" id="ask" hidden role="dialog" aria-modal="true" aria-labelledby="ask-title">
+    <div class="ctt" id="ask-title">이미 있는 파일이에요</div>
+    <p id="ask-text"></p>
+    <div style="display:flex;gap:10px;justify-content:flex-end"><button class="btn" id="ask-no">덮어쓰지 않기</button><button class="btn p" id="ask-yes">덮어쓰기</button></div>
+  </div>
 </div>
 <script src="app.js"></script>
 </body>

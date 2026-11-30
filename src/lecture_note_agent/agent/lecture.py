@@ -27,11 +27,16 @@ from ..settings import Settings
 from ..store import FolderStore, StoreError
 from ..transcript import TRANSCRIPT_FILE, Section, clock, parse_text, split_sections, to_text
 from .loop import AgentResult, Tool, ToolError, run_agent
-from .prompts import AGENT_SYSTEM, MERGE_SYSTEM, NOTE_SECTION_SYSTEM
+from .prompts import AGENT_SYSTEM, MERGE_SHORTER, MERGE_SYSTEM, NOTE_SECTION_SYSTEM
 
 QUESTION_TYPES = ("객관식", "단답형", "서술형")
+MAX_QUESTIONS = 10  # 지시문은 8~10문제 — 더 많으면 저장하지 않고 골라 달라고 돌려준다
 _READ_CHUNK = 5500  # 루프가 6000자에서 자르므로 그보다 조금 작게 나눠 읽힌다
 _PDF_PAGES_PER_CALL = 5
+# 출력 한도(토큰). 생각(thinking)을 하는 모델은 생각도 이 한도를 쓰므로 노트 길이보다 넉넉히 준다.
+NOTE_TOKENS = 8000      # 구간 노트 하나
+MERGE_TOKENS = 32000    # 합친 노트 한 편(긴 강의는 구간 노트만 2만 자가 넘는다)
+AGENT_TOKENS = 16000    # 에이전트 한 턴(예상 문제 10개를 한 번에 저장하는 도구 호출 포함)
 
 ProgressFn = Callable[[str, float], None]  # (무슨 일, 0.0~1.0)
 
@@ -62,6 +67,11 @@ class LectureJob:
     # 실행 중 상태
     sections: list[Section] = field(default_factory=list)
     section_notes: dict[int, str] = field(default_factory=dict)
+    # 이번 실행에서 실제로 쓴 파일 · 사용자가 덮어쓰지 않기로 한 파일 · 저장 도구가 실패한 이유(파일 이름 → 이유)
+    # 폴더에 예전 파일이 있어도 이번에 쓰지 않았으면 '다 함'이 아니다.
+    written: set[str] = field(default_factory=set)
+    declined: set[str] = field(default_factory=set)
+    failures: dict[str, str] = field(default_factory=dict)
     _pdf_doc: PdfDoc | None = None
     _pdf_error: str = ""
 
@@ -146,7 +156,7 @@ class LectureJob:
         user = f"강의: {self.title}\n{sec.label}\n\n[전사문]\n{sec.text}"
         if pages:
             user += "\n\n[맞는 PDF 쪽]\n" + "\n\n".join(f"(p.{p})\n{doc.page(p)}" for p in pages)
-        note = self._ask(NOTE_SECTION_SYSTEM, user, 2048)
+        note = self._ask(NOTE_SECTION_SYSTEM, user, NOTE_TOKENS)
         self.section_notes[sec.index] = note
         left = [s.index for s in self.sections if s.index not in self.section_notes]
         pdf = ", ".join(f"p.{p}" for p in pages) or "없음"
@@ -161,9 +171,9 @@ class LectureJob:
         if left:
             raise ToolError(f"노트가 없는 구간이 있습니다: {left}. note_section 을 먼저 부르세요.")
         parts = "\n\n".join(self.section_notes[s.index] for s in self.sections)
-        body = self._ask(MERGE_SYSTEM, f"강의 이름: {self.title}\n\n[구간 노트]\n{parts}", 8192)
+        body, how = self._merge(f"강의 이름: {self.title}\n\n[구간 노트]\n{parts}")
         meta = (f"> 만든 날 {date.today().isoformat()} · 모델 {self.client.label} · "
-                f"구간 {len(self.sections)}개 · PDF {self.pdf_status()}\n\n")
+                f"구간 {len(self.sections)}개 · PDF {self.pdf_status()}{' · ' + how if how else ''}\n\n")
         # 모델이 제목 줄을 썼으면 그 아래에, 안 썼으면 맨 위에 출처 줄을 넣는다.
         if body.startswith("# "):
             head, _, rest = body.partition("\n")
@@ -172,12 +182,45 @@ class LectureJob:
             text = f"# {self.title} 강의 노트\n\n{meta}{body}"
         name = note_file(self.client)
         self._write(name, text.rstrip() + "\n")
-        return f"{name} 저장({len(text)}자). 이제 read_text_file 로 읽고 예상 문제를 만드세요."
+        return (f"{name} 저장({len(text)}자{', ' + how if how else ''}). "
+                "이제 read_text_file 로 읽고 예상 문제를 만드세요.")
+
+    def _merge(self, user: str) -> tuple[str, str]:
+        """구간 노트를 합친 본문과, 보통과 다르게 합쳤으면 그 사정.
+        출력 한도에서 끊기면 더 짧게 한 번 더 부탁하고, 그래도 끊기면 앱이 구간 노트를 양식대로 이어 붙인다 —
+        긴 강의라서 합치기가 끊겨 노트가 하나도 남지 않는 일이 없게."""
+        try:
+            return self._ask(MERGE_SYSTEM, user, MERGE_TOKENS), ""
+        except ToolError:
+            pass
+        try:
+            return self._ask(MERGE_SYSTEM, user + MERGE_SHORTER, MERGE_TOKENS), "한 번 끊겨 더 짧게 다시 합침"
+        except ToolError:
+            return self._joined_sections(), "모델의 합치기가 두 번 끊겨 구간 노트를 이어 붙임"
+
+    def _joined_sections(self) -> str:
+        """모델 없이 구간 노트를 노트 양식(한눈에 요약·개념 정리·교수님 강조·시간순 흐름)대로 이어 붙인다."""
+        notes = [self.section_notes[s.index] for s in self.sections]
+        emph = [ln.strip() for n in notes for ln in n.splitlines() if ln.strip().startswith(("- **강조**", "* **강조**"))]
+        flow = []
+        for s, n in zip(self.sections, notes):
+            head = next((ln[4:].strip() for ln in n.splitlines() if ln.startswith("### ")), s.label)
+            flow.append(f"- {clock(s.start)}~{clock(s.end)} {head}")
+        return "\n\n".join([
+            f"# {self.title} 강의 노트",
+            "## 한눈에 요약\n- 노트가 길어 모델이 한 편으로 줄이지 못했습니다. 아래는 구간 노트를 차례로 이어 붙인 것입니다.",
+            "## 개념 정리\n" + "\n\n".join(notes),
+            "## 교수님 강조\n" + ("\n".join(emph) if emph else "- 따로 강조한 부분 없음"),
+            "## 시간순 흐름\n" + "\n".join(flow),
+        ])
 
     def save_questions(self, args: dict[str, Any]) -> str:
         raw = args.get("questions")
         if not isinstance(raw, list) or not raw:
             raise ToolError("questions 는 문제 객체의 목록이어야 합니다.")
+        if len(raw) > MAX_QUESTIONS:
+            raise ToolError(f"문제는 {MAX_QUESTIONS}개까지입니다({len(raw)}개 옴). "
+                            f"가장 중요한 {MAX_QUESTIONS}개만 골라 다시 저장하세요.")
         doc = self.load_pdf_once()
         clean, problems = [], []
         for i, q in enumerate(raw, start=1):
@@ -228,8 +271,12 @@ class LectureJob:
         if self.cancelled():
             raise stt.Cancelled()
         reply = self.client.chat(system, [Message(role="user", text=user)], None, max_tokens=max_tokens)
+        # 생각(thinking)에 출력 한도를 다 쓰면 글이 비거나 중간에 끊긴다 — 짧은 노트를 저장하지 않고 다시 하게 한다.
+        if reply.stop == "length":
+            raise ToolError(f"모델 답이 출력 한도({max_tokens}토큰)에서 끊겼습니다"
+                            f"({len(reply.text.strip())}자만 옴). 같은 도구를 다시 부르세요.")
         if not reply.text.strip():
-            raise ToolError("모델이 빈 노트를 돌려주었습니다. 다시 시도하세요.")
+            raise ToolError("모델이 빈 노트를 돌려주었습니다. 같은 도구를 다시 부르세요.")
         return reply.text.strip()
 
     def _write(self, name: str, text: str) -> None:
@@ -238,7 +285,21 @@ class LectureJob:
         except StoreError as e:
             raise ToolError(str(e)) from e
         if not written:
-            raise ToolError(f"사용자가 {name} 덮어쓰기를 거절했습니다. 이 파일은 저장하지 않았습니다.")
+            self.declined.add(name)
+            raise ToolError(f"사용자가 {name} 덮어쓰기를 거절했습니다. 이 파일은 저장하지 않았습니다. "
+                            "같은 파일을 다시 저장하려 하지 마세요.")
+        self.written.add(name)
+        self.declined.discard(name)
+
+    def _remembering(self, run: Callable[[dict[str, Any]], str], output: Callable[[], str]) -> Callable:
+        """저장 도구가 실패하면 그 이유를 남긴다 — 끝내 저장하지 못했을 때 화면에 진짜 이유를 보이려고."""
+        def wrapped(args: dict[str, Any]) -> str:
+            try:
+                return run(args)
+            except ToolError as e:
+                self.failures[output()] = str(e)
+                raise
+        return wrapped
 
     # ── 도구 목록 ───────────────────────────────────────────────
     def tools(self) -> list[Tool]:
@@ -265,9 +326,9 @@ class LectureJob:
             Tool(ToolSpec("note_section", "구간 하나의 노트를 만든다(맞는 PDF 쪽과 대조). 모든 구간에 한 번씩.",
                           obj({"section": {"type": "integer", "minimum": 1}}, ["section"])), self.note_section),
             Tool(ToolSpec("merge_notes", "구간 노트를 모두 합쳐 노트 파일로 저장한다. 모든 구간 노트가 끝난 뒤에.",
-                          obj({})), self.merge_notes),
-            Tool(ToolSpec("save_questions", "예상 문제를 파일로 저장한다.", obj({"questions": {
-                "type": "array", "minItems": 1,
+                          obj({})), self._remembering(self.merge_notes, lambda: note_file(self.client))),
+            Tool(ToolSpec("save_questions", f"예상 문제(최대 {MAX_QUESTIONS}개)를 파일로 저장한다.", obj({"questions": {
+                "type": "array", "minItems": 1, "maxItems": MAX_QUESTIONS,
                 "items": obj({
                     "type": {"type": "string", "enum": list(QUESTION_TYPES)},
                     "question": {"type": "string"},
@@ -276,15 +337,39 @@ class LectureJob:
                     "rubric": {"type": "string", "description": "채점 기준"},
                     "pages": {"type": "array", "items": {"type": "integer"}, "description": "근거 PDF 쪽"},
                 }, ["type", "question", "answer", "rubric"]),
-            }}, ["questions"])), self.save_questions),
+            }}, ["questions"])), self._remembering(self.save_questions, lambda: questions_file(self.client))),
         ]
         return out
 
+    def outputs(self) -> tuple[str, str]:
+        return note_file(self.client), questions_file(self.client)
+
+    def note_declined(self) -> bool:
+        """사용자가 노트 덮어쓰기를 거절했는가. 그러면 문제 파일을 또 묻지 않고 그 실행을 멈춘다
+        (예전 노트를 두기로 한 사람에게 문제 파일 덮어쓰기를 다시 묻지 않으려고)."""
+        return note_file(self.client) in self.declined
+
     def missing_outputs(self) -> str | None:
-        need = [n for n in (note_file(self.client), questions_file(self.client)) if not self.store.exists(n)]
+        """에이전트가 끝내려 할 때 재촉할 말. 폴더에 예전 파일이 있어도 이번에 쓰지 않았으면 빠진 것으로 본다.
+        사용자가 덮어쓰지 않기로 한 파일은 다시 재촉하지 않는다(또 물어보게 되므로)."""
+        need = [n for n in self.outputs() if n not in self.written and n not in self.declined]
         if not need:
             return None
-        return f"아직 {', '.join(need)} 이(가) 없습니다. 일하는 순서대로 이어서 만들어 저장하세요."
+        return f"이번 실행에서 아직 {', '.join(need)} 을(를) 저장하지 않았습니다. 일하는 순서대로 이어서 만들어 저장하세요."
+
+    def unwritten_reason(self) -> str:
+        """이번 실행에서 쓰지 못한 결과 파일과 그 이유. 다 썼으면 빈 글."""
+        reasons = []
+        for name in self.outputs():
+            if name in self.written:
+                continue
+            if name in self.declined:
+                reasons.append(f"{name}: 덮어쓰지 않기로 해 저장하지 않음")
+            elif self.note_declined() and name not in self.failures:
+                reasons.append(f"{name}: 노트를 덮어쓰지 않기로 해 여기서 멈춤")
+            else:
+                reasons.append(f"{name}: {self.failures.get(name, '에이전트가 저장하지 않고 끝냄')}")
+        return " · ".join(reasons)
 
     def goal(self) -> str:
         audio = self.audio.name if self.audio else "없음(폴더의 전사.txt 사용)"
@@ -301,8 +386,19 @@ def run_lecture(job: LectureJob, **loop_kwargs: Any) -> AgentResult:
         raise ValueError(f"녹음 파일을 찾을 수 없습니다: {job.audio}")
     if job.pdf is not None and not job.pdf.is_file():
         raise ValueError(f"PDF 파일을 찾을 수 없습니다: {job.pdf}")
-    return run_agent(job.client, AGENT_SYSTEM, job.goal(), job.tools(), check_done=job.missing_outputs,
-                     cancelled=job.cancelled, **loop_kwargs)
+    loop_kwargs.setdefault("max_tokens", AGENT_TOKENS)
+    # 노트 덮어쓰기를 거절하면 다음 도구를 부르기 전에 멈춘다(사용자 중지와 같은 길).
+    res = run_agent(job.client, AGENT_SYSTEM, job.goal(), job.tools(), check_done=job.missing_outputs,
+                    cancelled=lambda: job.cancelled() or job.note_declined(), **loop_kwargs)
+    if res.status == "cancelled" and not job.cancelled():  # 사용자 중지가 아니라 노트 거절로 멈춤
+        res.status = "incomplete"
+    # 노트·문제를 이번에 다 쓰지 못했으면 '다 함'이 아니다(덮어쓰기 거절·저장 실패 — 예전 파일이 남아 있어도).
+    reason = job.unwritten_reason()
+    if reason and res.status in ("done", "incomplete"):
+        res.status, res.error = "incomplete", reason
+    elif reason and res.status == "limit":
+        res.error = f"{res.error} · {reason}"
+    return res
 
 
 def _int(v: Any, name: str) -> int:
