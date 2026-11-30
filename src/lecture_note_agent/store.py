@@ -6,8 +6,9 @@ FolderStore 는 '폴더 하나'만 다루는 작은 인터페이스다. 지금�
 
 권한 최소화(docs/design.md 6절)
 - 강의 폴더 밖은 못 본다: 절대 경로·'..'·드라이브 문자·폴더 밖을 가리키는 바로가기(심볼릭 링크) 거부.
-- 지우기·옮기기 없음. 쓰기는 글 파일(.md·.json·.txt)만, 크기 상한.
+- 지우기·옮기기 없음. 쓰기는 글 파일(.md·.json·.txt·.html)만, 크기 상한.
 - 이미 있는 파일을 덮어쓰기 전에 confirm_overwrite 로 사용자에게 묻는다. 거절하면 쓰지 않는다.
+  노트 md·html 처럼 함께 쓰는 묶음(write_texts)은 한 번만 묻고, 이번에 이 저장소로 쓴 파일은 다시 묻지 않는다.
 """
 
 from __future__ import annotations
@@ -19,8 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Protocol
 
-WRITABLE_SUFFIXES = {".md", ".json", ".txt"}
-MAX_WRITE_BYTES = 2 * 1024 * 1024
+WRITABLE_SUFFIXES = {".md", ".json", ".txt", ".html"}
+MAX_WRITE_BYTES = 4 * 1024 * 1024  # html 노트는 받아쓰기 전문을 품어 md 보다 크다
 MAX_READ_BYTES = 4 * 1024 * 1024
 
 # 덮어쓰기 확인: 강의 폴더 안 상대 경로를 받아 '덮어써도 됨'이면 True
@@ -45,6 +46,9 @@ class FolderStore(Protocol):
     def write_text(self, path: str, text: str) -> bool:
         """썼으면 True, 사용자가 덮어쓰기를 거절했으면 False."""
         ...
+    def write_texts(self, files: dict[str, str]) -> bool:
+        """여러 파일을 한 묶음으로 — 덮어쓰기는 한 번만 묻고, 거절하면 하나도 쓰지 않는다."""
+        ...
 
 
 def refuse_all(_: str) -> bool:
@@ -57,6 +61,7 @@ class LocalFolderStore:
         root.mkdir(parents=True, exist_ok=True)
         self.root = root.resolve()
         self._confirm = confirm_overwrite
+        self._mine: set[Path] = set()  # 이 저장소로 이번에 쓴 파일 — 다시 써도 묻지 않는다
 
     # ── 경로 검사 ───────────────────────────────────────────────
     def _resolve(self, path: str) -> Path:
@@ -112,6 +117,20 @@ class LocalFolderStore:
 
     # ── 쓰기 ────────────────────────────────────────────────────
     def write_text(self, path: str, text: str) -> bool:
+        return self.write_texts({path: text})
+
+    def write_texts(self, files: dict[str, str]) -> bool:
+        """모두 검사한 뒤, 이미 있는 파일(이번에 쓴 것 말고)이 있으면 그 첫 파일 이름으로 한 번만 묻는다."""
+        checked = [self._writable(path, text) for path, text in files.items()]
+        old = [f for f, _ in checked if f.exists() and f not in self._mine]
+        if old and not self._confirm(self.rel(old[0])):
+            return False
+        for f, data in checked:
+            self._replace(f, data)
+            self._mine.add(f)
+        return True
+
+    def _writable(self, path: str, text: str) -> tuple[Path, bytes]:
         f = self._resolve(path)
         if f == self.root or f.suffix.lower() not in WRITABLE_SUFFIXES:
             raise StoreError(f"글 파일({', '.join(sorted(WRITABLE_SUFFIXES))})만 쓸 수 있습니다: {path}")
@@ -120,8 +139,10 @@ class LocalFolderStore:
             raise StoreError(f"쓰려는 내용이 너무 큽니다({len(data) // 1024}KB)")
         if f.is_dir():
             raise StoreError(f"같은 이름의 폴더가 있습니다: {path}")
-        if f.exists() and not self._confirm(self.rel(f)):
-            return False
+        return f, data
+
+    @staticmethod
+    def _replace(f: Path, data: bytes) -> None:
         f.parent.mkdir(parents=True, exist_ok=True)
         # 임시 파일에 쓰고 바꿔치기 — 쓰다가 꺼져도 반쯤 쓴 노트가 남지 않게.
         fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=".lna-", suffix=".tmp")
@@ -132,4 +153,3 @@ class LocalFolderStore:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
-        return True

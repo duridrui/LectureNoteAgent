@@ -49,14 +49,31 @@ def test_only_text_files_writable(store, name):
 
 def test_overwrite_needs_confirmation(tmp_path):
     asked = []
+    (tmp_path / "노트.md").write_text("처음", encoding="utf-8")  # 앞선 실행이 남긴 파일
     s = LocalFolderStore(tmp_path, confirm_overwrite=lambda p: asked.append(p) or False)
-    assert s.write_text("노트.md", "처음") is True
     assert s.write_text("노트.md", "다시") is False  # 거절 → 그대로
     assert s.read_text("노트.md") == "처음" and asked == ["노트.md"]
 
     s2 = LocalFolderStore(tmp_path, confirm_overwrite=lambda p: True)
     assert s2.write_text("노트.md", "다시") is True
     assert s2.read_text("노트.md") == "다시"
+
+
+def test_group_write_asks_once_and_not_again_for_own_files(tmp_path):
+    """노트 md·html 은 한 번만 묻고, 거절하면 둘 다 쓰지 않는다. 이번에 이 저장소로 쓴 파일은 다시 묻지 않는다."""
+    asked = []
+    (tmp_path / "노트.md").write_text("옛 md", encoding="utf-8")
+    (tmp_path / "노트.html").write_text("옛 html", encoding="utf-8")
+    no = LocalFolderStore(tmp_path, confirm_overwrite=lambda p: asked.append(p) or False)
+    assert no.write_texts({"노트.md": "새 md", "노트.html": "새 html"}) is False
+    assert asked == ["노트.md"] and no.read_text("노트.html") == "옛 html"
+    yes = LocalFolderStore(tmp_path, confirm_overwrite=lambda p: asked.append(p) or True)
+    assert yes.write_texts({"노트.md": "새 md", "노트.html": "새 html"}) is True
+    assert yes.write_text("노트.html", "문제까지 넣은 html") is True
+    assert asked == ["노트.md", "노트.md"] and yes.read_text("노트.html") == "문제까지 넣은 html"
+    with pytest.raises(StoreError):  # 하나라도 못 쓰는 이름이면 아무것도 쓰지 않는다
+        yes.write_texts({"노트.md": "또", "노트.exe": "x"})
+    assert yes.read_text("노트.md") == "새 md"
 
 
 def test_hidden_temp_files_not_listed(store):

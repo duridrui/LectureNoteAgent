@@ -6,8 +6,8 @@ LLM 에게 보이는 도구(입력에 따라 달라짐)
 - transcript_sections               : 이미 있는 전사.txt 를 구간으로 나눔(받아쓰기 생략용)
 - read_pdf                          : PDF 가 있고 글자가 있을 때만
 - note_section                      : 구간 하나의 노트(같은 LLM 짧은 호출, 맞는 PDF 쪽 3개 붙임)
-- merge_notes                       : 구간 노트 합쳐 노트_<모델>.md 저장
-- save_questions                    : LLM 이 만든 예상 문제를 문제_<모델>.json 으로 저장
+- merge_notes                       : 구간 노트 합쳐 노트_<모델>.md 와 같은 노트의 html(노트_<모델>.html) 저장
+- save_questions                    : LLM 이 만든 예상 문제를 문제_<모델>.json 으로 저장(html 노트에도 넣음)
 녹음·PDF 경로는 앱이 정하고 LLM 은 인자로 경로를 주지 않는다(다른 파일을 열 길이 없음).
 """
 
@@ -22,19 +22,21 @@ from typing import Any
 
 from .. import stt
 from ..llm.base import LLMClient, LLMError, Message, ToolSpec
+from ..note_html import render_note_html
 from ..pdf import PdfDoc, PdfError, load_pdf, match_pages
 from ..settings import Settings
 from ..store import FolderStore, StoreError
-from ..transcript import TRANSCRIPT_FILE, Section, clock, parse_text, split_sections, to_text
+from ..transcript import TRANSCRIPT_FILE, Section, Segment, clock, parse_text, split_sections, to_text
 from .loop import AgentResult, Tool, ToolError, run_agent
 from .prompts import AGENT_SYSTEM, MERGE_SHORTER, MERGE_SYSTEM, NOTE_SECTION_SYSTEM
 
 QUESTION_TYPES = ("객관식", "단답형", "서술형")
-MAX_QUESTIONS = 10  # 지시문은 8~10문제 — 더 많으면 저장하지 않고 골라 달라고 돌려준다
+MAX_QUESTIONS = 10  # 지시문은 10문제 이하(보통 객관식 4·단답형 2·서술형 4) — 더 많으면 저장하지 않고 골라 달라고 돌려준다
 _READ_CHUNK = 5500  # 루프가 6000자에서 자르므로 그보다 조금 작게 나눠 읽힌다
 _PDF_PAGES_PER_CALL = 5
+_MATCH_PAGES = 4  # 구간 노트에 붙여 주는 PDF 쪽 수 — 쪽수 표기 (p.N) 를 붙일 후보
 # 출력 한도(토큰). 생각(thinking)을 하는 모델은 생각도 이 한도를 쓰므로 노트 길이보다 넉넉히 준다.
-NOTE_TOKENS = 8000      # 구간 노트 하나
+NOTE_TOKENS = 12000     # 구간 노트 하나(개념마다 설명·강의에서 한 말·예시를 쓰는 두꺼운 양식)
 MERGE_TOKENS = 32000    # 합친 노트 한 편(긴 강의는 구간 노트만 2만 자가 넘는다)
 AGENT_TOKENS = 16000    # 에이전트 한 턴(예상 문제 10개를 한 번에 저장하는 도구 호출 포함)
 
@@ -50,8 +52,21 @@ def note_file(client: LLMClient) -> str:
     return f"노트_{file_key(client)}.md"
 
 
+def note_html_file(client: LLMClient) -> str:
+    return f"노트_{file_key(client)}.html"
+
+
 def questions_file(client: LLMClient) -> str:
     return f"문제_{file_key(client)}.json"
+
+
+def count_types(questions: list[dict[str, Any]]) -> dict[str, int]:
+    """저장한 문제의 종류별 개수 — 모델이 세지 않고 앱이 센다."""
+    return {t: sum(1 for q in questions if q.get("type") == t) for t in QUESTION_TYPES}
+
+
+def counts_text(questions: list[dict[str, Any]]) -> str:
+    return f"문제 {len(questions)}개: " + " · ".join(f"{t} {n}" for t, n in count_types(questions).items())
 
 
 @dataclass
@@ -67,6 +82,11 @@ class LectureJob:
     # 실행 중 상태
     sections: list[Section] = field(default_factory=list)
     section_notes: dict[int, str] = field(default_factory=dict)
+    # html 노트에 쓰는 것: 받아쓰기 줄(시각) · 구간마다 대조한 PDF 쪽 · 이번에 저장한 노트 md · 저장한 예상 문제
+    segments: list[Segment] = field(default_factory=list)
+    section_pages: dict[int, list[int]] = field(default_factory=dict)
+    note_md: str = ""
+    questions: list[dict[str, Any]] = field(default_factory=list)
     # 이번 실행에서 실제로 쓴 파일 · 사용자가 덮어쓰지 않기로 한 파일 · 저장 도구가 실패한 이유(파일 이름 → 이유)
     # 폴더에 예전 파일이 있어도 이번에 쓰지 않았으면 '다 함'이 아니다.
     written: set[str] = field(default_factory=set)
@@ -95,7 +115,11 @@ class LectureJob:
         if self.pdf is None:
             return "PDF 없음 — 쪽수 대조 생략"
         doc = self.load_pdf_once()
-        return f"{self.pdf.name} ({doc.count}쪽)" if doc else self._pdf_error
+        if not doc:
+            return self._pdf_error
+        # 그림으로만 된 쪽이 많으면 쪽수를 붙일 수 있는 쪽이 적다 — 녹음만 근거가 많은 까닭을 보이게
+        text = _text_pages(doc)
+        return f"{self.pdf.name} ({doc.count}쪽)" + (f" · 글자 있는 쪽 {text}쪽" if text < doc.count else "")
 
     # ── 도구 구현 ───────────────────────────────────────────────
     def list_directory(self, args: dict[str, Any]) -> str:
@@ -125,7 +149,7 @@ class LectureJob:
             raise ToolError(str(e)) from e
         if not segs:
             raise ToolError("받아쓴 말이 없습니다(소리가 없거나 너무 작은 녹음).")
-        self._write(TRANSCRIPT_FILE, to_text(segs, header=f"{self.title} — {self.audio.name}"))
+        self._write({TRANSCRIPT_FILE: to_text(segs, header=f"{self.title} — {self.audio.name}")})
         return f"받아쓰기 끝, {TRANSCRIPT_FILE} 저장.\n" + self._set_sections(segs)
 
     def transcript_sections(self, _: dict[str, Any]) -> str:
@@ -152,12 +176,13 @@ class LectureJob:
     def note_section(self, args: dict[str, Any]) -> str:
         sec = self._section(_int(args["section"], "section"))
         doc = self.load_pdf_once()
-        pages = match_pages(doc, sec.text) if doc else []
+        pages = match_pages(doc, sec.text, k=_MATCH_PAGES) if doc else []
         user = f"강의: {self.title}\n{sec.label}\n\n[전사문]\n{sec.text}"
         if pages:
             user += "\n\n[맞는 PDF 쪽]\n" + "\n\n".join(f"(p.{p})\n{doc.page(p)}" for p in pages)
         note = self._ask(NOTE_SECTION_SYSTEM, user, NOTE_TOKENS)
         self.section_notes[sec.index] = note
+        self.section_pages[sec.index] = pages
         left = [s.index for s in self.sections if s.index not in self.section_notes]
         pdf = ", ".join(f"p.{p}" for p in pages) or "없음"
         return (f"{sec.label} 노트 완료({len(note)}자, 대조 쪽: {pdf}). "
@@ -180,10 +205,22 @@ class LectureJob:
             text = f"{head}\n\n{meta}{rest.lstrip()}"
         else:
             text = f"# {self.title} 강의 노트\n\n{meta}{body}"
-        name = note_file(self.client)
-        self._write(name, text.rstrip() + "\n")
-        return (f"{name} 저장({len(text)}자{', ' + how if how else ''}). "
-                "이제 read_text_file 로 읽고 예상 문제를 만드세요.")
+        name, page = note_file(self.client), note_html_file(self.client)
+        text = text.rstrip() + "\n"
+        # md 와 html 은 한 묶음 — 덮어쓰기는 한 번만 묻고, 거절하면 둘 다 쓰지 않는다
+        self._write({name: text, page: self._note_html(text, [])})
+        self.note_md = text
+        return (f"{name} 저장({len(text)}자{', ' + how if how else ''}), 같은 노트를 {page} 로도 저장. "
+                "이제 read_text_file 로 노트를 읽고 예상 문제를 만드세요.")
+
+    def _note_html(self, note_md: str, questions: list[dict[str, Any]]) -> str:
+        doc = self.load_pdf_once()
+        return render_note_html(
+            title=self.title, model_label=self.client.label, file_name=note_html_file(self.client), note_md=note_md,
+            sections=self.sections, section_notes=self.section_notes, section_pages=self.section_pages,
+            segments=self.segments, questions=questions, pdf_name=self.pdf.name if doc and self.pdf else "",
+            pdf_pages=doc.count if doc else 0, pdf_text_pages=_text_pages(doc) if doc else 0,
+            audio_name=self.audio.name if self.audio else "")
 
     def _merge(self, user: str) -> tuple[str, str]:
         """구간 노트를 합친 본문과, 보통과 다르게 합쳤으면 그 사정.
@@ -250,13 +287,25 @@ class LectureJob:
         name = questions_file(self.client)
         data = {"lecture": self.title, "model": self.client.label, "made": date.today().isoformat(),
                 "questions": clean}
-        self._write(name, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        return f"{name} 저장(문제 {len(clean)}개)."
+        self._write({name: json.dumps(data, ensure_ascii=False, indent=2) + "\n"})
+        self.questions = clean
+        out = f"{name} 저장({counts_text(clean)})."
+        # 이번 실행에서 쓴 html 노트에 예상 문제를 넣는다(방금 이 실행이 쓴 파일이라 다시 묻지 않는다)
+        page = note_html_file(self.client)
+        if page in self.written and self.note_md:
+            try:
+                self._write({page: self._note_html(self.note_md, clean)})
+                out += f" {page} 에도 예상 문제를 넣음."
+            except ToolError as e:
+                out += f" ({page} 에 예상 문제를 넣지 못함: {e})"
+        return out + " 끝맺는 말에는 이 문장의 문제 수를 그대로 쓰세요."
 
     # ── 도우미 ──────────────────────────────────────────────────
     def _set_sections(self, segs: list[stt.Segment]) -> str:
+        self.segments = [s for s in segs if s.text.strip()]
         self.sections = split_sections(segs)
         self.section_notes.clear()
+        self.section_pages.clear()
         rows = "\n".join(f"- {s.label}" for s in self.sections)
         return f"강의 길이 {clock(segs[-1].end)}, 구간 {len(self.sections)}개:\n{rows}"
 
@@ -279,17 +328,19 @@ class LectureJob:
             raise ToolError("모델이 빈 노트를 돌려주었습니다. 같은 도구를 다시 부르세요.")
         return reply.text.strip()
 
-    def _write(self, name: str, text: str) -> None:
+    def _write(self, files: dict[str, str]) -> None:
+        """한 묶음(노트 md·html 또는 문제 json)을 쓴다. 덮어쓰기 질문은 묶음마다 한 번."""
         try:
-            written = self.store.write_text(name, text)
+            written = self.store.write_texts(files)
         except StoreError as e:
             raise ToolError(str(e)) from e
+        names = ", ".join(files)
         if not written:
-            self.declined.add(name)
-            raise ToolError(f"사용자가 {name} 덮어쓰기를 거절했습니다. 이 파일은 저장하지 않았습니다. "
+            self.declined.update(files)
+            raise ToolError(f"사용자가 {names} 덮어쓰기를 거절했습니다. 이 파일은 저장하지 않았습니다. "
                             "같은 파일을 다시 저장하려 하지 마세요.")
-        self.written.add(name)
-        self.declined.discard(name)
+        self.written.update(files)
+        self.declined.difference_update(files)
 
     def _remembering(self, run: Callable[[dict[str, Any]], str], output: Callable[[], str]) -> Callable:
         """저장 도구가 실패하면 그 이유를 남긴다 — 끝내 저장하지 못했을 때 화면에 진짜 이유를 보이려고."""
@@ -325,9 +376,11 @@ class LectureJob:
         out += [
             Tool(ToolSpec("note_section", "구간 하나의 노트를 만든다(맞는 PDF 쪽과 대조). 모든 구간에 한 번씩.",
                           obj({"section": {"type": "integer", "minimum": 1}}, ["section"])), self.note_section),
-            Tool(ToolSpec("merge_notes", "구간 노트를 모두 합쳐 노트 파일로 저장한다. 모든 구간 노트가 끝난 뒤에.",
+            Tool(ToolSpec("merge_notes", "구간 노트를 모두 합쳐 노트 파일(md, 같은 노트의 html)로 저장한다. "
+                          "모든 구간 노트가 끝난 뒤에.",
                           obj({})), self._remembering(self.merge_notes, lambda: note_file(self.client))),
-            Tool(ToolSpec("save_questions", f"예상 문제(최대 {MAX_QUESTIONS}개)를 파일로 저장한다.", obj({"questions": {
+            Tool(ToolSpec("save_questions", f"예상 문제를 파일로 저장한다. {MAX_QUESTIONS}개 이하를 한 번에 "
+                          "(보통 객관식 4 · 단답형 2 · 서술형 4 = 10개).", obj({"questions": {
                 "type": "array", "minItems": 1, "maxItems": MAX_QUESTIONS,
                 "items": obj({
                     "type": {"type": "string", "enum": list(QUESTION_TYPES)},
@@ -342,7 +395,12 @@ class LectureJob:
         return out
 
     def outputs(self) -> tuple[str, str]:
+        """다 만들었는지 따지는 결과 파일(html 노트는 노트 md 와 한 묶음이라 따로 세지 않는다)."""
         return note_file(self.client), questions_file(self.client)
+
+    def files(self) -> tuple[str, str, str]:
+        """이번 실행에서 쓸 수 있는 파일 모두 — 화면에 '이번에 저장한 파일'로 보일 순서."""
+        return note_file(self.client), note_html_file(self.client), questions_file(self.client)
 
     def note_declined(self) -> bool:
         """사용자가 노트 덮어쓰기를 거절했는가. 그러면 문제 파일을 또 묻지 않고 그 실행을 멈춘다
@@ -421,4 +479,8 @@ def _size(n: int) -> str:
     return f"{n}B" if n < 1024 else f"{n // 1024}KB"
 
 
-__all__ = ["LectureJob", "run_lecture", "note_file", "questions_file", "LLMError"]
+def _text_pages(doc: PdfDoc) -> int:
+    return sum(1 for p in doc.pages if p.strip())
+
+
+__all__ = ["LectureJob", "run_lecture", "note_file", "note_html_file", "questions_file", "count_types", "LLMError"]

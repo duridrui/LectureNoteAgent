@@ -32,6 +32,11 @@ def make_job(tmp_path, client, confirm=lambda p: False):
     return LectureJob("시험", store, client, Settings())
 
 
+def old_file(job, name, text):
+    """앞선 실행이 남긴 파일(이 저장소가 쓴 파일은 다시 묻지 않으므로 직접 만든다)."""
+    (job.store.root / name).write_text(text, encoding="utf-8")
+
+
 def test_full_run_from_existing_transcript(tmp_path):
     events = []
     client = dispatching([
@@ -74,7 +79,7 @@ def test_tool_guards(tmp_path):
 
 def test_overwrite_refused_is_reported_to_model(tmp_path):
     job = make_job(tmp_path, dispatching([]))
-    job.store.write_text("문제_fake.json", "{}")
+    old_file(job, "문제_fake.json", "{}")
     with pytest.raises(ToolError, match="덮어쓰기를 거절"):
         job.save_questions({"questions": [Q]})
     assert job.store.read_text("문제_fake.json") == "{}"
@@ -106,7 +111,7 @@ def test_cut_off_or_empty_section_note_is_an_error_the_agent_retries(tmp_path):
     assert len(errors) == 2 and "끊겼습니다" in errors[0] and "빈 노트" in errors[1]
     assert job.section_notes[1].endswith("온전한 노트")
     # 구간 노트는 생각까지 들어갈 넉넉한 한도로, 에이전트 턴도 4096 보다 크게
-    assert 8000 in sent_budgets and max(sent_budgets) >= 16000
+    assert 12000 in sent_budgets and max(sent_budgets) >= 16000
 
 
 def merging(merge_replies):
@@ -132,8 +137,8 @@ def test_merge_cut_off_twice_falls_back_to_joined_sections(tmp_path):
     out = job.merge_notes({})
     note = job.store.read_text("노트_fake.md")
     # 두 번째 부탁은 더 짧게 써 달라는 말을 덧붙이고, 그래도 끊기면 앱이 양식대로 이어 붙여 노트를 남긴다
-    assert len(asked) == 2 and "4,000자" in asked[1] and "4,000자" not in asked[0]
-    assert "이어 붙임" in out and job.written == {"노트_fake.md"}
+    assert len(asked) == 2 and "6,000자" in asked[1] and "6,000자" not in asked[0]
+    assert "이어 붙임" in out and job.written == {"노트_fake.md", "노트_fake.html"}
     for part in ("## 한눈에 요약", "## 개념 정리", "## 교수님 강조", "## 시간순 흐름", "- **강조** 시험에 나온다", "(p.1)"):
         assert part in note
 
@@ -152,8 +157,8 @@ def test_old_files_do_not_count_as_done(tmp_path):
     """폴더에 예전 노트·문제가 있어도 이번에 저장하지 않고 끝나면 '다 함'이 아니다."""
     client = dispatching([reply("", call("list_directory")), reply("이미 있습니다."), reply("그래도 끝냅니다.")])
     job = make_job(tmp_path, client)
-    job.store.write_text("노트_fake.md", "# 예전 노트")
-    job.store.write_text("문제_fake.json", "{}")
+    old_file(job, "노트_fake.md", "# 예전 노트")
+    old_file(job, "문제_fake.json", "{}")
     res = run_lecture(job)
     assert res.status == "incomplete" and "에이전트가 저장하지 않고 끝냄" in res.error
     assert "이번 실행에서 아직" in client.seen[2][-1].text  # 한 번은 재촉받는다
@@ -168,14 +173,19 @@ def test_declined_note_stops_before_questions(tmp_path):
         reply("", call("save_questions", questions=[Q])),  # 불리면 안 되는 단계
         reply("끝"),
     ])
-    job = make_job(tmp_path, client)  # 덮어쓰기 질문에 '아니요'
-    job.store.write_text("노트_fake.md", "# 예전 노트")
-    job.store.write_text("문제_fake.json", "{}")
+    asked = []
+    job = make_job(tmp_path, client, confirm=lambda p: asked.append(p) or False)  # 덮어쓰기 질문에 '아니요'
+    old_file(job, "노트_fake.md", "# 예전 노트")
+    old_file(job, "노트_fake.html", "<p>예전 html</p>")
+    old_file(job, "문제_fake.json", "{}")
     res = run_lecture(job)
     assert res.status == "incomplete" and "노트_fake.md: 덮어쓰지 않기로 해 저장하지 않음" in res.error
     assert "문제_fake.json: 노트를 덮어쓰지 않기로 해 여기서 멈춤" in res.error
-    assert job.written == set() and job.declined == {"노트_fake.md"}  # 문제 파일은 묻지 않았다
+    # md·html 한 묶음에 질문은 한 번, 거절하면 둘 다 쓰지 않는다. 문제 파일은 묻지 않았다
+    assert asked == ["노트_fake.md"]
+    assert job.written == set() and job.declined == {"노트_fake.md", "노트_fake.html"}
     assert job.store.read_text("노트_fake.md") == "# 예전 노트" and job.store.read_text("문제_fake.json") == "{}"
+    assert job.store.read_text("노트_fake.html") == "<p>예전 html</p>"
     assert res.tool_calls == 4  # merge_notes 다음 save_questions 는 부르지 않음
 
 
@@ -189,10 +199,10 @@ def test_declined_questions_still_ends_normally(tmp_path):
         reply("문제는 덮어쓰지 못했습니다."),
     ])
     job = make_job(tmp_path, client)
-    job.store.write_text("문제_fake.json", "{}")
+    old_file(job, "문제_fake.json", "{}")
     res = run_lecture(job)
     assert res.status == "incomplete" and res.error == "문제_fake.json: 덮어쓰지 않기로 해 저장하지 않음"
-    assert job.written == {"노트_fake.md"}
+    assert job.written == {"노트_fake.md", "노트_fake.html"}
 
 
 def test_at_most_ten_questions(tmp_path):

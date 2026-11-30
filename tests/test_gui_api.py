@@ -171,7 +171,9 @@ def test_start_runs_agent_and_reports_events(run_env):
                      "save_questions"]
     assert any(e["kind"] == "say" and "차례로" in e["detail"] for e in out["events"])
     end = out["events"][-2]
-    assert end["status"] == "done" and end["files"] == ["노트_fake.md", "문제_fake.json"]
+    assert end["status"] == "done" and end["files"] == ["노트_fake.md", "노트_fake.html", "문제_fake.json"]
+    # 문제 수·종류별 수는 앱이 저장한 문제에서 센다(모델의 끝맺는 말을 믿지 않음)
+    assert end["questions"] == {"total": 1, "객관식": 0, "단답형": 1, "서술형": 0}
     assert out["events"][-1]["made"] and out["events"][-1]["status"] == "done" and not out["running"]
     assert out["progress"]["frac"] == 1.0 and all(p["done"] for p in out["progress"]["plan"])
     # since 뒤의 알림만 다시 받는다
@@ -258,7 +260,8 @@ def test_existing_note_asks_before_overwrite(run_env, overwrite):
     end = [e for e in out["events"] if e["kind"] == "job_end"][0]
     if overwrite:
         assert note.startswith("# 시험 강의 노트")
-        assert end["files"] == ["노트_fake.md", "문제_fake.json"] and end["kept"] == [] and out["events"][-1]["made"]
+        assert end["files"] == ["노트_fake.md", "노트_fake.html", "문제_fake.json"] and end["kept"] == []
+        assert out["events"][-1]["made"] and [e["file"] for e in out["events"] if e["kind"] == "ask"] == ["노트_fake.md"]
     else:
         assert note == "옛 노트"
         assert any(e["kind"] == "tool_error" and "덮어쓰기를 거절" in e["detail"] for e in out["events"])
@@ -313,7 +316,9 @@ def test_results_with_broken_questions_file(run_env):
 def test_note_stats_counts_page_refs_and_audio_only_lines():
     from lecture_note_agent.gui_api import note_stats
     note = ("# 강의 노트\n\n> 만든 날 · 모델 m · 구간 2개 · PDF 강의.pdf (12쪽)\n\n## 개념 정리\n"
-            "- 정의 (p.3)\n- 두 쪽 (p.4, p.12)\n- 녹음에만 있음\n\n## 교수님 강조\n- 범위 (p.3~5)\n")
+            "- 정의 (p.3)\n- 두 쪽 (p.4, p.12)\n- 녹음에만 있음 [12:40]\n"
+            "- 강의에서 한 말: \"이건 중요해요\" [12:40]\n- 예시: 여행 예약 [05:40]\n- **강조** 시험에 나옴\n\n"
+            "## 교수님 강조\n- 범위 (p.3~5)\n")
     assert note_stats(note) == {"pages": [3, 4, 12, 5], "has_pdf": True, "pdf_refs": 2, "audio_only": 1}
     # PDF 없이 만든 노트는 '녹음만 근거'를 세지 않는다
     assert note_stats(note.replace("PDF 강의.pdf (12쪽)", "PDF 없음 — 쪽수 대조 생략"))["audio_only"] == 0
@@ -373,6 +378,43 @@ def test_note_without_pdf_has_no_pdf_panel(env):
     picks["pdf"] = str(_make_pdf(tmp_path / "아무.pdf", 1))
     api.pick_file("pdf")
     assert api.results("녹음만", "claude")["pdf"] is None and api.pdf_page(1)["ok"] is False
+
+
+def test_open_html_opens_only_the_note_in_the_lecture_folder(tmp_path):
+    opened = []
+    api = Api(settings_file=tmp_path / "s.json", root=tmp_path / "강의들", environ={}, open_file=opened.append)
+    folder = api._folder("강의 05")
+    folder.mkdir(parents=True)
+    (folder / "노트_claude.md").write_text("# 노트\n\n> 모델 Claude · PDF 없음\n", encoding="utf-8")
+    # html 이 없는 예전 노트 — 무엇이 없고 어떻게 하면 되는지 알린다
+    r = api.open_html("강의 05", "claude")
+    assert not r["ok"] and "노트_claude.html 이 없어요" in r["error"] and "다시 만들면" in r["error"] and opened == []
+    assert api.results("강의 05", "claude")["html_file"] == "노트_claude.html"
+    (folder / "노트_claude.html").write_text("<!doctype html>", encoding="utf-8")
+    r = api.open_html("강의 05", "claude")
+    assert r == {"ok": True, "file": "노트_claude.html"} and opened == [(folder / "노트_claude.html").resolve()]
+    assert api.open_html("강의 05", "../../x")["ok"] is False  # 모르는 모델 → 파일 이름을 만들지 않는다
+    assert api.open_html("", "claude")["ok"] is False
+    # 강의 이름에 '..' 이나 경로를 적어도 강의 폴더 밖 파일을 열지 않는다
+    (tmp_path / "노트_claude.html").write_text("밖", encoding="utf-8")
+    for title in ("..", "../", "..\\..", "강의들/.."):
+        assert api.open_html(title, "claude")["ok"] is False
+    assert len(opened) == 1
+
+
+def test_open_html_refuses_link_out_of_the_folder(tmp_path):
+    import os
+    opened = []
+    api = Api(settings_file=tmp_path / "s.json", root=tmp_path / "강의들", environ={}, open_file=opened.append)
+    folder = api._folder("링크")
+    folder.mkdir(parents=True)
+    outside = tmp_path / "밖.html"
+    outside.write_text("밖", encoding="utf-8")
+    try:
+        os.symlink(outside, folder / "노트_claude.html")
+    except OSError:
+        pytest.skip("심볼릭 링크를 만들 수 없는 환경")
+    assert api.open_html("링크", "claude")["ok"] is False and opened == []
 
 
 def test_start_twice_quickly_runs_one_job(env):

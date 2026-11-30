@@ -24,16 +24,18 @@ import re
 import threading
 import time
 import urllib.request
+import webbrowser
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from . import stt
-from .agent.lecture import LectureJob, note_file, run_lecture
+from .agent.lecture import LectureJob, count_types, note_file, run_lecture
 from .agent.loop import AgentEvent, AgentResult
 from .agent.prompts import GRADE_SYSTEM
 from .llm import LLMError, Message, make_client
+from .note_html import PAGE_REF, line_kind
 from .pdf import PdfError, load_pdf, page_count, render_page_png
 from .paths import data_root, safe_folder_name
 from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
@@ -50,8 +52,6 @@ MODELS: dict[str, dict[str, str]] = {
 # 노트·문제 파일 이름의 모델 이름은 설정의 모델 이름과 같은 소문자다(노트_claude.md · 문제_groq.json).
 KEY_FIELDS = {"claude": "claude_api_key", "groq": "groq_api_key"}
 
-# 노트의 쪽수 표시: (p.12) · (p.3, p.5) · (p.3~5)
-PAGE_REF = re.compile(r"\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)")
 GRADE_MAX = 5  # 문제마다 5점
 GRADE_TOKENS = 4000  # 채점 한 번의 출력 한도 — 생각(thinking)도 이 한도를 써서 800 으로는 JSON 이 끊겼다
 PAGE_PX = 1200  # 쪽 그림 폭 — 창을 키우면 PDF 칸도 커지므로(최대 640, 화면 확대 포함) 넉넉히 그려 또렷하게
@@ -72,6 +72,14 @@ def _has_local_whisper() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
 
 
+def _open_in_browser(path: Path) -> None:
+    """html 노트를 기본 브라우저로 연다(Windows 는 파일 연결 프로그램, 다른 OS 는 webbrowser)."""
+    if os.name == "nt":
+        os.startfile(str(path))  # type: ignore[attr-defined]  # noqa: S606 — 앱이 고른 강의 폴더 안 html 만
+    else:
+        webbrowser.open(path.as_uri())
+
+
 
 class Api:
     def __init__(self, *, settings_file: Path | None = None, root: Path | None = None,
@@ -81,7 +89,8 @@ class Api:
                  audio_duration: Callable[[Path], float] = stt.audio_duration,
                  client_factory: Callable[..., Any] = make_client,
                  lecture_runner: Callable[..., AgentResult] = run_lecture,
-                 clock: Callable[[], float] = time.monotonic, max_tool_calls: int = 32):
+                 clock: Callable[[], float] = time.monotonic, max_tool_calls: int = 32,
+                 open_file: Callable[[Path], None] = _open_in_browser):
         # 도구 호출 한도 32: 실제 강의 한 편에 23번쯤 쓰므로, 구간 하나를 다시 만들거나
         # 파일을 한 번 더 읽어도 문제 저장 전에 한도에 닿지 않게 여유를 둔다.
         self._settings_file = settings_file or settings_path()
@@ -98,6 +107,7 @@ class Api:
         self._run_lecture = lecture_runner
         self._clock = clock
         self._max_calls = max_tool_calls
+        self._open_file = open_file
         # 실행 상태 — 작업 스레드와 화면 호출이 함께 만지므로 _lock 으로 지킨다
         self._lock = threading.Lock()
         self._events: list[dict[str, Any]] = []
@@ -279,13 +289,15 @@ class Api:
         self._elapsed[(str(folder), client.key)] = self._clock() - t0
         # 있는 파일이 아니라 이번 실행에서 실제로 쓴 파일만 알린다(덮어쓰기를 거절하면 옛 파일이 그대로 남음).
         # old_note 는 사용자가 덮어쓰기 질문에 '아니요'라고 해 예전 노트가 남은 경우에만 채운다.
-        written = [n for n in job.outputs() if n in job.written]
+        written = [n for n in job.files() if n in job.written]
         note = note_file(client)
         old_note = note if note in job.declined and store.exists(note) else ""
-        return self._job_end(model, label, status, error, t0, written, old_note), note in written
+        # 예상 문제 수·종류별 수는 모델의 끝맺는 말이 아니라 앱이 저장한 문제에서 센다
+        counts = {"total": len(job.questions), **count_types(job.questions)} if job.questions else None
+        return self._job_end(model, label, status, error, t0, written, old_note, counts), note in written
 
     def _job_end(self, model: str, label: str, status: str, error: str, t0: float, written: list[str],
-                 old_note: str) -> str:
+                 old_note: str, counts: dict[str, int] | None = None) -> str:
         with self._lock:
             if status == "done" and self._job:  # 다 끝났으면 할 일 목록도 모두 끝남으로
                 n = max(self._job["sections"][1], 1)
@@ -294,7 +306,7 @@ class Api:
         # files: 이번에 쓴 파일 · kept: 사용자가 덮어쓰지 않기로 해 옛 내용이 남은 파일 · old_note: 그대로 남은 옛 노트
         self._emit("job_end", model=model, label=label, status=status, error=error,
                    seconds=round(self._clock() - t0), files=written, kept=kept, old_note=old_note,
-                   need_key="키" in error)
+                   need_key="키" in error, questions=counts)
         return status
 
     def _emit(self, kind: str, **data: Any) -> None:
@@ -381,7 +393,31 @@ class Api:
         return {"ok": True, "title": title, "folder": str(folder), "model": model, "label": MODEL_LABELS[model],
                 "tier": MODELS[model]["tier"], "note": note, "note_file": note_path.name,
                 "questions": questions, "questions_file": q_path.name if q_path.is_file() else "",
-                "questions_error": q_error, "stats": note_stats(note), "pdf": pdf}
+                "questions_error": q_error, "stats": note_stats(note), "pdf": pdf,
+                "html_file": f"노트_{key}.html"}
+
+    def open_html(self, title: str, model: str) -> dict[str, Any]:
+        """[html로 열기] — 그 강의 폴더의 노트_<모델>.html 만 기본 브라우저로 연다.
+        경로는 앱이 강의 이름·모델로 만들고, 실제 파일이 강의 폴더 바로 안의 html 인지 한 번 더 본다."""
+        title = str(title or "").strip()
+        if not title or model not in MODELS:
+            return {"ok": False, "error": "강의 이름과 모델을 골라 주세요."}
+        folder = self._folder(title)
+        name = f"노트_{_file_key(model)}.html"
+        path = folder / name
+        try:
+            real, home = path.resolve(), folder.resolve()
+        except OSError:
+            return {"ok": False, "error": "html 노트를 찾지 못했어요."}
+        if real.parent != home or real.suffix.lower() != ".html" or not home.is_relative_to(self._root.resolve()):
+            return {"ok": False, "error": "강의 폴더 안의 html 노트만 열 수 있어요."}
+        if not real.is_file():
+            return {"ok": False, "error": f"{name} 이 없어요 — html 저장 전에 만든 노트예요. 다시 만들면 함께 저장돼요."}
+        try:
+            self._open_file(real)
+        except OSError as e:
+            return {"ok": False, "error": f"브라우저로 열지 못했어요: {e.strerror or e}"}
+        return {"ok": True, "file": name}
 
     def _note_pdf(self, note: str) -> dict[str, Any] | None:
         """노트를 만든 PDF(출처 줄 'PDF <이름> (N쪽)')와 지금 고른 PDF 를 맞춰 본다.
@@ -597,7 +633,8 @@ def _parse_grade(text: str) -> dict[str, Any]:
 
 def note_stats(note: str) -> dict[str, Any]:
     """노트에서 쪽수 표시가 붙은 쪽 목록과, '개념 정리'에서 쪽수 없는(녹음만 근거) 줄 수를 센다.
-    녹음만 근거는 PDF 를 넣고 만든 노트일 때만 센다(양식: docs/design.md 5.4)."""
+    녹음만 근거는 PDF 를 넣고 만든 노트일 때만, 설명 문장만 센다 — '강의에서 한 말:'·'예시:' 줄과
+    '**강조**' 줄은 세지 않는다(양식: docs/design.md 5.4, html 노트와 같은 규칙)."""
     pages: list[int] = []
     for m in PAGE_REF.finditer(note):
         for n in re.findall(r"\d+", m.group()):
@@ -609,10 +646,10 @@ def note_stats(note: str) -> dict[str, Any]:
     for line in note.splitlines():
         if line.startswith("## "):
             section = line[3:].strip()
-        elif section == "개념 정리" and re.match(r"\s*[-*] ", line):
+        elif section == "개념 정리" and (m := re.match(r"\s*[-*] (.*)", line)):
             if PAGE_REF.search(line):
                 with_ref += 1
-            elif has_pdf:
+            elif has_pdf and line_kind(m.group(1)) == "plain":
                 audio_only += 1
     return {"pages": pages, "has_pdf": has_pdf, "pdf_refs": with_ref, "audio_only": audio_only}
 

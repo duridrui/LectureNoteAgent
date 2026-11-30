@@ -1,4 +1,4 @@
-/* 화면 시안(docs/mockup/LectureNoteAgent_화면_시안_v5.html)의 색·글자·부품 수치를 그대로 옮긴 것.
+/* 화면 시안(docs/mockup/LectureNoteAgent_화면_시안.html)의 색·글자·부품 수치를 그대로 옮긴 것.
    시안의 가짜 제목줄은 빼고(창 제목줄은 Windows 가 그림) 창 전체를 앱 화면으로 쓴다.
    강조색은 세이지(--sg) 하나. 세이지 면은 주 단추·지금 쓰는 도구·고른 모델 세 군데에만 쓰고,
    나머지는 회색 4단계 글자 + 세이지 글자 + 호박색(녹음만 근거) + 연한 파랑(쪽수·시각)만 쓴다. 움직임·그림자 없음. */
@@ -140,6 +140,10 @@ label.l.lab{color:var(--sg)}
 .note .chip.pg{margin-left:4px}
 /* 녹음만 근거: 보통 문장 그대로, 끝에 작은 호박색 이름표만 */
 .note .mt{font-size:13px;margin-left:8px;white-space:nowrap}.note .mt.w{color:var(--am);font-weight:700}
+/* 받아쓰기 시각 [mm:ss] 은 작은 고정폭 보조 글자, '강의에서 한 말'·'예시' 머리는 세이지 이름표 */
+.note .tsr{font:12px var(--mono);color:var(--t3);margin-left:6px;white-space:nowrap}
+.note .said{font-size:12px;font-weight:600;color:var(--sg);margin-right:8px;white-space:nowrap}
+.tabs-right .html-msg{font-size:13px;color:var(--t2);max-width:560px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* ★ 강조: 흰 왼쪽 줄 3px + 어두운 회색 면 (상자는 이것만) */
 .hl{margin:6px 0;padding:10px 14px;background:var(--s2);border-left:3px solid #fff;border-radius:0 4px 4px 0;color:var(--t)!important;font-size:15px;line-height:24px}
 .hl em{font-style:normal;font-weight:700;margin-right:8px;white-space:nowrap}

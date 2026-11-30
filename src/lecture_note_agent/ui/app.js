@@ -435,6 +435,9 @@ function finishRun() {
     lines.push(e.status === 'done' ? `<span class="good">✓ ${st}</span>`
       : `<span class="bad">✗ ${st}</span>${e.error ? ' — ' + esc(e.error) : ''}`);
     lines.push(files.length ? `이번에 저장한 파일: ${esc(files.join(', '))}` : '이번에 저장한 파일은 없어요.');
+    // 문제 수는 모델의 끝맺는 말이 아니라 앱이 저장한 문제에서 센 것(gui_api._one)
+    const q = e.questions;
+    if (q) lines.push(`예상 문제 ${q.total}개 (객관식 ${q['객관식']} · 단답형 ${q['단답형']} · 서술형 ${q['서술형']})`);
     // '덮어쓰지 않아…'는 사용자가 덮어쓰기 질문에 '아니요'라고 했을 때만
     // 파일 이름은 위 ✗ 줄(e.error)에 이미 있으므로 여기서는 다시 적지 않는다
     if (e.old_note) lines.push('예전 노트는 그대로 있어요.');
@@ -464,7 +467,9 @@ function finishRun() {
 function showAsk(ask) {
   if (ask && (!R.ask || R.ask.id !== ask.id)) {
     R.ask = ask;
-    $('#ask-text').innerHTML = `<b>${esc(ask.file)}</b> 이(가) 강의 폴더에 이미 있어요. 새로 만든 내용으로 덮어쓸까요?<br>덮어쓰지 않으면 이 파일은 저장하지 않아요.`;
+    // 노트 md 와 html 은 한 번만 묻는다(store.write_texts) — 같은 이름의 html 도 함께라고 적는다
+    const pair = /^노트_.+\.md$/.test(ask.file) ? ` (같은 노트의 <b>${esc(ask.file.replace(/\.md$/, '.html'))}</b> 도 함께)` : '';
+    $('#ask-text').innerHTML = `<b>${esc(ask.file)}</b> 이(가) 강의 폴더에 이미 있어요. 새로 만든 내용으로 덮어쓸까요?${pair}<br>덮어쓰지 않으면 이 파일은 저장하지 않아요.`;
     $('#ask-dim').hidden = false; $('#ask').hidden = false;
     $('#ask-no').focus();
   } else if (!ask && R && R.ask) {
@@ -482,7 +487,7 @@ async function answerAsk(yes) {
 }
 
 // ── ③ 노트·문제 ───────────────────────────────────────────
-const RES = {data: null, tab: 'note', page: null, q: 0, showAns: {}, cache: {}, answers: {}, grades: {}, gradeErr: {}};
+const RES = {data: null, tab: 'note', page: null, q: 0, showAns: {}, cache: {}, answers: {}, grades: {}, gradeErr: {}, htmlMsg: ''};
 // 노트의 쪽수 표시: (p.12) · (p.3, p.5) · (p.3~5) — gui_api.PAGE_REF 와 같은 규칙
 const PAGE_RE = /\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)/g;
 const pagesOf = ref => ref.match(/\d+/g);
@@ -490,7 +495,7 @@ const pagesOf = ref => ref.match(/\d+/g);
 async function openResult(title, model) {
   const r = await api.results(title, model);
   if (!r.ok) { notice(r.error); return; }
-  RES.data = r; RES.page = null; RES.q = 0; RES.showAns = {}; RES.cache = {}; RES.answers = {}; RES.grades = {}; RES.gradeErr = {};
+  RES.data = r; RES.page = null; RES.q = 0; RES.showAns = {}; RES.cache = {}; RES.answers = {}; RES.grades = {}; RES.gradeErr = {}; RES.htmlMsg = '';
   UI.hasResult = true;
   $('#note').innerHTML = renderNote(r.note, r.stats.has_pdf);
   $('#note').scrollTop = 0;
@@ -531,17 +536,32 @@ function renderTabsRight() {
   const sum = {score: g.reduce((a, x) => a + x.score, 0), max: g.reduce((a, x) => a + x.max, 0)};
   // 합계 글자도 점수에 따라 색을 바꾼다(0점인데 초록이면 맞았다고 읽힌다)
   const total = g.length ? `<span class="chip ${scoreCls(sum)}">채점 ${sum.score} / ${sum.max}점</span>` : '';
-  $('#tabs-right').innerHTML = RES.tab === 'note' ? model : `${total}<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
+  // [html로 열기]: 보조 단추(회색) — 세이지 면은 주 단추에만
+  const html = `${RES.htmlMsg ? `<span class="html-msg" title="${esc(RES.htmlMsg)}">${esc(RES.htmlMsg)}</span>` : ''}<button class="btn sm" id="open-html" title="${esc(d.html_file)}">html로 열기</button>`;
+  $('#tabs-right').innerHTML = RES.tab === 'note' ? `${model}${html}` : `${total}<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
+  const btn = $('#open-html');
+  if (btn) btn.onclick = openHtml;
+}
+
+// 강의 폴더의 노트_<모델>.html 을 기본 브라우저로(경로 검사는 파이썬 gui_api.open_html)
+async function openHtml() {
+  const r = await api.open_html(RES.data.title, RES.data.model);
+  RES.htmlMsg = r.ok ? `${r.file}을(를) 브라우저로 열었어요` : r.error;
+  renderTabsRight();
 }
 
 function inline(t) {
-  let h = esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  // 쪽수 자리의 빈 표시 '(p.-)'는 쪽수가 아니므로 지운다(note_html.NO_PAGE 와 같은 규칙)
+  let h = esc(t.replace(/\s*\(\s*p\.\s*[-–—?]*\s*\)/g, '')).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  h = h.replace(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g, '<span class="tsr">$1</span>'); // 받아쓰기 시각 [mm:ss]
   return h.replace(PAGE_RE, m => pagesOf(m).map(n => `<button class="chip pg" data-page="${n}" title="PDF ${n}쪽 보기">p.${n}</button>`).join(' '));
 }
+// '강의에서 한 말:'·'예시:' 줄은 설명 문장이 아니므로 녹음만 근거로 세지 않는다(gui_api.note_stats · html 노트와 같은 규칙)
+const SAID_RE = /^(강의에서 한 말|예시)\s*[:：]/;
 
 // 노트 양식(docs/design.md 5.4)에 맞춘 작은 마크다운 그리기: 제목·목록·굵게·인용(출처 줄).
-// 양식의 강조 절과 '**강조**' 줄은 흰 줄 상자(★ 강조)로, PDF를 넣고 만든 노트의 '개념 정리'에서 쪽수가 없는 줄은
-// 보통 문장 그대로 두고 끝에 작은 호박색 「! 녹음만 근거」 이름표만 붙인다.
+// 양식의 강조 절과 '**강조**' 줄은 흰 줄 상자(★ 강조)로, PDF를 넣고 만든 노트의 '개념 정리'에서 쪽수가 없는 설명 문장은
+// 보통 문장 그대로 두고 끝에 작은 호박색 「! 녹음만 근거」 이름표만 붙인다(html 노트도 같다).
 function renderNote(md, hasPdf) {
   const out = [];
   let list = null, section = '';
@@ -569,9 +589,11 @@ function renderNote(md, hasPdf) {
       }
       const kind = /\d/.test(m[2]) ? 'ol' : 'ul';
       if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; }
-      const warn = hasPdf && section === '개념 정리' && !text.match(PAGE_RE) ? '<span class="mt w">! 녹음만 근거</span>' : '';
+      const said = SAID_RE.exec(text);
+      const warn = hasPdf && section === '개념 정리' && !said && !text.match(PAGE_RE) ? '<span class="mt w">! 녹음만 근거</span>' : '';
       const indent = Math.min(3, Math.floor(m[1].length / 2));
-      out.push(`<li${indent ? ` style="margin-left:${indent * 16}px"` : ''}>${inline(text)}${warn}</li>`);
+      const body = said ? `<span class="said">${esc(said[1])}</span>${inline(text.slice(said[0].length).trim())}` : inline(text);
+      out.push(`<li${indent ? ` style="margin-left:${indent * 16}px"` : ''}>${body}${warn}</li>`);
     } else {
       close();
       out.push(`<p>${inline(line)}</p>`);

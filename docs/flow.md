@@ -54,7 +54,7 @@ sequenceDiagram
         강의-->>LLM: 맞는 PDF 쪽과 대조한 구간 노트
     end
     LLM->>강의: merge_notes()
-    강의-->>LLM: 노트_<모델>.md 저장
+    강의-->>LLM: 노트_<모델>.md·노트_<모델>.html 저장
     LLM->>MCP: read_text_file(노트_<모델>.md)
     Note over LLM: 노트에서 예상 문제·정답·채점 기준을 만든다
     LLM->>강의: save_questions(문제 목록)
