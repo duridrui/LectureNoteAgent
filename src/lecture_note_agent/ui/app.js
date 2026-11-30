@@ -74,6 +74,8 @@ function bind() {
   $('#stop').onclick = stopRun;
   $('#ask-yes').onclick = () => answerAsk(true);
   $('#ask-no').onclick = () => answerAsk(false);
+  $$('.tabs [role=tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+  $('#s-result').addEventListener('click', onResultClick);
   $$('.key-row').forEach(row => {
     $('.key-change', row).onclick = () => editKey(row, true);
     $('.key-save', row).onclick = () => saveKey(row);
@@ -179,7 +181,8 @@ async function refresh() {
   if (c.has_transcript) notes.push('강의 폴더에 전사.txt가 있어 녹음 없이도 만들 수 있어요.');
   if (c.has_note) notes.push('이 모델로 만든 노트가 이미 있어요(다시 만들면 덮어쓸지 물어봐요).');
   else if (c.existing.length) notes.push(`이 강의는 ${c.existing.map(label).join(', ')}(으)로 만든 노트가 있어요.`);
-  $('#title-note').textContent = notes.join(' ');
+  $('#title-note').innerHTML = esc(notes.join(' ')) + (c.has_note ? ' <button class="link" id="view-existing">이 노트 보기</button>' : '');
+  if (c.has_note) $('#view-existing').onclick = () => { UI.fromRun = false; openResult($('#title').value, S.model); };
   renderStatus();
 }
 
@@ -187,6 +190,18 @@ async function refresh() {
 function renderStatus() {
   $('#sb-folder').textContent = (S.check && S.check.folder) || S.root;
   const right = $('#sb-right');
+  if (UI.screen === 'result' && RES.data) {
+    $('#sb-folder').textContent = RES.data.folder;
+    right.className = '';
+    const f = RES.tab === 'note' ? RES.data.note_file : RES.data.questions_file;
+    right.textContent = f ? `저장됨 · ${f}` : '';
+    return;
+  }
+  if (UI.screen === 'run' && R) {
+    right.className = '';
+    right.textContent = `모델 ${R.label}${NEEDS_KEY[R.model] ? ' · 키 설정됨 ✓' : ''}`;
+    return;
+  }
   const anyKey = Object.values(S.keys).some(k => k.set);
   right.className = '';
   if (S.model && !hasKey(S.model)) { right.textContent = '키 없음 — 설정에서 넣기'; right.className = 'warn'; }
@@ -424,18 +439,41 @@ function finishRun() {
   $('#stop').hidden = true;
   $('#run-hint').hidden = true;
   $('#run-end').hidden = false;
-  const e = R.end || {status: R.done.status, error: '', files: [], need_key: false};
-  let msg;
-  if (R.done.cancelled) msg = '중지했어요. 그때까지 만든 파일은 강의 폴더에 남아 있어요.';
-  else if (e.status === 'done') msg = `<span class="good">✓ ${STATUS.done}</span> — ${esc(e.files.join(', '))}`;
-  else msg = `<span class="bad">✗ ${esc(STATUS[e.status] || e.status)}</span>${e.error ? ' — ' + esc(e.error) : ''}`;
-  $('#run-msg').innerHTML = msg;
+  const e = R.end || {status: R.done.status, error: '', files: [], kept: [], old_note: '', need_key: false};
+  // files 는 '있는 파일'이 아니라 이번 실행에서 실제로 저장한 파일이다(gui_api._one)
+  const files = e.files || [], kept = e.kept || [];
+  const st = esc(STATUS[e.status] || e.status);
+  const lines = [];
+  if (R.done.cancelled) {
+    lines.push(files.length ? `중지했어요. 그때까지 저장한 파일: ${esc(files.join(', '))}` : '중지했어요. 이번에 저장한 파일은 없어요.');
+  } else {
+    // 초록 ✓ 는 노트와 예상 문제를 이번에 모두 저장했을 때(status done)만. 아니면 진짜 이유(e.error)를 그대로 보인다.
+    lines.push(e.status === 'done' ? `<span class="good">✓ ${st}</span>`
+      : `<span class="bad">✗ ${st}</span>${e.error ? ' — ' + esc(e.error) : ''}`);
+    lines.push(files.length ? `이번에 저장한 파일: ${esc(files.join(', '))}` : '이번에 저장한 파일은 없어요.');
+    // '덮어쓰지 않아…'는 사용자가 덮어쓰기 질문에 '아니요'라고 했을 때만
+    // 파일 이름은 위 ✗ 줄(e.error)에 이미 있으므로 여기서는 다시 적지 않는다
+    if (e.old_note) lines.push('예전 노트는 그대로 있어요.');
+  }
+  const others = kept.filter(f => f !== e.old_note);
+  if (others.length) lines.push(`덮어쓰지 않기로 해 그대로 둔 파일: ${esc(others.join(', '))}`);
+  $('#run-msg').innerHTML = lines.join('<br>');
   const acts = ['<button class="btn sm" data-act="input">넣기로 돌아가기</button>'];
+  if (R.done.made) acts.unshift('<button class="btn sm p" data-act="result">노트·문제 보기</button>');
+  else if (e.old_note) acts.unshift('<button class="btn sm" data-act="result">예전 노트 보기</button>');
   if (e.need_key) acts.push('<button class="btn sm" data-act="settings">설정 열기</button>');
   $('#run-actions').innerHTML = acts.join('');
-  $$('#run-actions button').forEach(b => b.onclick = () => (b.dataset.act === 'settings' ? openDrawer() : show(b.dataset.act)));
+  $$('#run-actions button').forEach(b => b.onclick = () => {
+    if (b.dataset.act === 'settings') openDrawer();
+    else if (b.dataset.act === 'result') openResult(R.title, R.model);
+    else show(b.dataset.act);
+  });
   show('run');
   refresh();
+  // 이번에 새 노트를 저장했을 때만 잠깐 결과를 보여 준 뒤 ③ 노트·문제로 넘어간다
+  if (R.done.made && !R.done.cancelled) {
+    setTimeout(() => { if (UI.screen === 'run' && !UI.running) openResult(R.title, R.model); }, 900);
+  }
 }
 
 // ── 덮어쓰기 확인 (브라우저 알림창을 쓰지 않고 화면 안 상자로) ──
@@ -457,4 +495,167 @@ async function answerAsk(yes) {
   R.ask = null;
   $('#ask-dim').hidden = true; $('#ask').hidden = true;
   await api.answer_overwrite(id, yes);
+}
+
+// ── ③ 노트·문제 ───────────────────────────────────────────
+const RES = {data: null, tab: 'note', page: null, q: 0, showAns: {}, cache: {}};
+// 노트의 쪽수 표시: (p.12) · (p.3, p.5) · (p.3~5) — gui_api.PAGE_REF 와 같은 규칙
+const PAGE_RE = /\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)/g;
+const pagesOf = ref => ref.match(/\d+/g);
+
+async function openResult(title, model) {
+  const r = await api.results(title, model);
+  if (!r.ok) { notice(r.error); return; }
+  RES.data = r; RES.page = null; RES.q = 0; RES.showAns = {}; RES.cache = {};
+  UI.hasResult = true;
+  $('#note').innerHTML = renderNote(r.note, r.stats.has_pdf);
+  $('#note').scrollTop = 0;
+  renderPdfPanel();
+  renderQuiz();
+  show('result');
+  setTab('note');
+  if (r.pdf && r.stats.pages.length) selectPage(r.stats.pages[0]);
+}
+
+// 노트를 열지 못한 이유를 사용자가 지금 보고 있는 화면에 적는다(숨은 화면에 적으면 아무 일도 없는 것처럼 보임)
+function notice(msg) {
+  if (UI.screen === 'run') {
+    $('#run-end').hidden = false;
+    $('#run-msg').insertAdjacentHTML('beforeend', `<br><span class="bad">${esc(msg)}</span>`);
+  } else {
+    if (UI.screen !== 'input') show('input');
+    $('#why').textContent = msg;
+  }
+}
+
+function setTab(tab) {
+  RES.tab = tab;
+  $$('.tabs [role=tab]').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
+  $('#tab-note').hidden = tab !== 'note';
+  $('#tab-quiz').hidden = tab !== 'quiz';
+  renderTabsRight();
+  renderStatus();
+}
+
+function renderTabsRight() {
+  const d = RES.data;
+  if (!d) return;
+  const model = `<span class="chip ${d.tier}">${TIER[d.tier]}</span><b>${esc(d.label)}</b>`;
+  $('#tabs-right').innerHTML = RES.tab === 'note' ? `<span class="cap2">모델</span>${model}` : `<span class="cap2">문제 ${d.questions.length}개</span>${model}`;
+}
+
+function inline(t) {
+  let h = esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  return h.replace(PAGE_RE, m => pagesOf(m).map(n => `<button class="chip pg" data-page="${n}" title="PDF ${n}쪽 보기">p.${n}</button>`).join(' '));
+}
+
+// 노트 양식(docs/design.md 5.4)에 맞춘 작은 마크다운 그리기: 제목·목록·굵게·인용(출처 줄).
+// '교수님 강조'는 흰 줄 상자로, PDF를 넣고 만든 노트의 '개념 정리'에서 쪽수가 없는 줄은 「! 녹음만 근거」로 표시한다.
+function renderNote(md, hasPdf) {
+  const out = [];
+  let list = null, section = '';
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const raw of md.split('\n')) {
+    const line = raw.replace(/\s+$/, '');
+    let m;
+    if (!line.trim()) { close(); continue; }
+    if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
+      close();
+      if (m[1].length === 2) section = m[2].trim();
+      const tag = ['h3', 'h4', 'h5', 'h5'][m[1].length - 1];
+      out.push(`<${tag}>${inline(m[2])}</${tag}>`);
+    } else if ((m = line.match(/^>\s?(.*)$/))) {
+      close();
+      out.push(`<p class="meta">${inline(m[1])}</p>`);
+    } else if ((m = line.match(/^(\s*)([-*]|\d+[.)])\s+(.*)$/))) {
+      let text = m[3];
+      const emph = (section === '교수님 강조' && !/강조한 부분 없음/.test(text)) || /^\*\*강조\*\*/.test(text);
+      if (emph) {
+        close();
+        text = text.replace(/^\*\*강조\*\*\s*[:：]?\s*/, '');
+        out.push(`<div class="hl"><span class="chip star">★ 교수님 강조</span><span>${inline(text)}</span></div>`);
+        continue;
+      }
+      const kind = /\d/.test(m[2]) ? 'ol' : 'ul';
+      if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; }
+      const warn = hasPdf && section === '개념 정리' && !text.match(PAGE_RE) ? ' <span class="chip warn">! 녹음만 근거</span>' : '';
+      const indent = Math.min(3, Math.floor(m[1].length / 2));
+      out.push(`<li${indent ? ` style="margin-left:${indent * 16}px"` : ''}>${inline(text)}${warn}</li>`);
+    } else {
+      close();
+      out.push(`<p>${inline(line)}</p>`);
+    }
+  }
+  close();
+  return out.join('');
+}
+
+function pageExcerpt(md, n) {
+  for (const line of md.split('\n')) {
+    const refs = line.match(PAGE_RE);
+    if (refs && refs.some(r => pagesOf(r).includes(String(n)))) {
+      return line.replace(PAGE_RE, '').replace(/\*\*/g, '').replace(/^[\s>#*\-\d.)]+/, '').trim();
+    }
+  }
+  return '';
+}
+
+function renderPdfPanel() {
+  const d = RES.data;
+  $('#pdf-label').textContent = d.pdf ? `· ${d.pdf.name} (${d.pdf.pages}쪽)` : '';
+  const pages = d.stats.pages;
+  $('#prows').innerHTML = pages.map(n => `<button class="prow" data-page="${n}"><span class="chip pg">p.${n}</span><p>${esc(pageExcerpt(d.note, n))}</p></button>`).join('');
+  let msg = '';
+  if (!pages.length) msg = d.stats.has_pdf ? '노트에 쪽수 표시가 없어요.' : 'PDF 없이 만든 노트라 쪽수 대조가 없어요.';
+  else if (!d.pdf) msg = '쪽 그림을 보려면 ① 넣기에서 이 강의의 PDF를 고르세요.';
+  else msg = '쪽수 표시를 누르면 그 쪽이 여기에 보여요.';
+  $('#pview').innerHTML = `<div class="cap2">${esc(msg)}</div>`;
+}
+
+async function selectPage(n) {
+  n = Number(n);
+  RES.page = n;
+  $$('#prows .prow').forEach(r => r.classList.toggle('on', Number(r.dataset.page) === n));
+  const row = $(`#prows .prow[data-page="${n}"]`);
+  if (row) row.scrollIntoView({block: 'nearest'});
+  if (!RES.data.pdf) return;
+  const view = $('#pview');
+  if (!RES.cache[n]) {
+    view.innerHTML = `<div class="cap2">p.${n} 불러오는 중…</div>`;
+    const r = await api.pdf_page(n);
+    if (!r.ok) { if (RES.page === n) view.innerHTML = `<div class="cap2">${esc(r.error)}</div>`; return; }
+    RES.cache[n] = r.png;
+  }
+  if (RES.page === n) view.innerHTML = `<img alt="PDF ${n}쪽" src="data:image/png;base64,${RES.cache[n]}">`;
+}
+
+function onResultClick(e) {
+  const pg = e.target.closest('[data-page]');
+  if (pg) { if (RES.tab !== 'note') setTab('note'); selectPage(pg.dataset.page); return; }
+  const q = e.target.closest('[data-q]');
+  if (q) { RES.q = Number(q.dataset.q); renderQuiz(); }
+}
+
+function renderQuiz() {
+  const d = RES.data;
+  const qs = d.questions;
+  if (!qs.length) {
+    $('#qlist').innerHTML = '';
+    $('#qbody').innerHTML = `<div class="empty-note">${esc(d.questions_error || '예상 문제 파일이 아직 없어요.')}</div>`;
+    return;
+  }
+  $('#qlist').innerHTML = qs.map((q, i) => `<button class="q${i === RES.q ? ' on' : ''}" data-q="${i}"><em>Q${i + 1}</em><span>${esc(q.question)}</span></button>`).join('');
+  const q = qs[RES.q], show = !!RES.showAns[RES.q];
+  const pages = (q.pages || []).map(n => `<button class="chip pg" data-page="${n}" title="노트의 PDF 대조로">p.${n}</button>`).join('');
+  const choices = (q.choices || []).length
+    ? `<div class="choices">${q.choices.map((c, i) => `<div class="choice"><i>${i + 1}</i><span>${esc(c)}</span></div>`).join('')}</div>` : '';
+  $('#qbody').innerHTML = `
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="chip pg">Q${RES.q + 1}</span><span class="chip">${esc(q.type)}</span>${pages}${pages ? '<span class="cap2">근거 쪽을 누르면 노트의 PDF 대조로 가요</span>' : ''}</div>
+    <div class="ctt" style="font-size:17px;line-height:26px">${esc(q.question)}</div>
+    ${choices}
+    ${show ? `<div class="ans"><h6>모범 답안</h6>${esc(q.answer)}</div><div class="ans"><h6>채점 기준</h6>${esc(q.rubric)}</div>` : ''}
+    <div style="display:flex;gap:10px"><button class="btn" id="q-ans">${show ? '모범 답안 숨기기' : '모범 답안 보기'}</button><button class="btn" id="q-next"${RES.q >= qs.length - 1 ? ' disabled' : ''}>다음 문제 ▸</button></div>`;
+  $('#q-ans').onclick = () => { RES.showAns[RES.q] = !show; renderQuiz(); };
+  $('#q-next').onclick = () => { RES.q = Math.min(qs.length - 1, RES.q + 1); renderQuiz(); };
+  renderTabsRight();
 }

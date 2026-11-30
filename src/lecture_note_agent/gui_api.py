@@ -16,8 +16,11 @@ pywebview 가 이 클래스의 공개 메서드를 JS 에 window.pywebview.api.<
 
 from __future__ import annotations
 
+import base64
 import importlib.util
+import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -30,7 +33,7 @@ from . import stt
 from .agent.lecture import LectureJob, note_file, run_lecture
 from .agent.loop import AgentEvent, AgentResult
 from .llm import LLMError, make_client
-from .pdf import PdfError, load_pdf
+from .pdf import PdfError, load_pdf, page_count, render_page_png
 from .paths import data_root, safe_folder_name
 from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
 from .store import LocalFolderStore
@@ -45,6 +48,10 @@ MODELS: dict[str, dict[str, str]] = {
 }
 # 노트·문제 파일 이름의 모델 이름은 설정의 모델 이름과 같은 소문자다(노트_claude.md · 문제_groq.json).
 KEY_FIELDS = {"claude": "claude_api_key", "groq": "groq_api_key"}
+
+# 노트의 쪽수 표시: (p.12) · (p.3, p.5) · (p.3~5)
+PAGE_REF = re.compile(r"\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)")
+PAGE_PX = 1200  # 쪽 그림 폭 — 창을 키우면 PDF 칸도 커지므로(최대 640, 화면 확대 포함) 넉넉히 그려 또렷하게
 
 PickFn = Callable[[str], "str | None"]  # "audio" | "pdf" → 고른 경로(취소하면 None)
 
@@ -335,6 +342,43 @@ class Api:
         return {"model": j["model"], "label": j["label"], "frac": round(frac, 3), "plan": plan,
                 "stt": round(j["stt"], 3) if j["transcribe"] and not j["split"] else None}
 
+    # ── 노트·문제 보기 ──────────────────────────────────────────
+    def results(self, title: str, model: str) -> dict[str, Any]:
+        """강의 폴더의 노트_<모델>.md 와 문제_<모델>.json 을 읽어 화면에 넘긴다."""
+        title = str(title or "").strip()
+        if not title or model not in MODELS:
+            return {"ok": False, "error": "강의 이름과 모델을 골라 주세요."}
+        folder = self._folder(title)
+        key = _file_key(model)
+        note_path, q_path = folder / f"노트_{key}.md", folder / f"문제_{key}.json"
+        if not note_path.is_file():
+            return {"ok": False, "error": f"{note_path.name} 이 아직 없어요."}
+        note = note_path.read_text(encoding="utf-8", errors="replace")
+        questions, q_error = _load_questions(q_path)
+        pdf = None
+        if self._pdf is not None and self._pdf.is_file():
+            try:
+                pdf = {"name": self._pdf.name, "pages": page_count(self._pdf)}
+            except PdfError:
+                pdf = None
+        return {"ok": True, "title": title, "folder": str(folder), "model": model, "label": MODEL_LABELS[model],
+                "tier": MODELS[model]["tier"], "note": note, "note_file": note_path.name,
+                "questions": questions, "questions_file": q_path.name if q_path.is_file() else "",
+                "questions_error": q_error, "stats": note_stats(note), "pdf": pdf}
+
+    def pdf_page(self, number: int) -> dict[str, Any]:
+        """노트의 쪽수 표시를 누르면 그 쪽 그림(PNG, base64)."""
+        if self._pdf is None or not self._pdf.is_file():
+            return {"ok": False, "error": "강의 PDF가 없어요. ① 넣기에서 PDF를 고르면 쪽 그림을 볼 수 있어요."}
+        try:
+            n = int(number)
+            png = render_page_png(self._pdf, n, PAGE_PX)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "쪽 번호가 올바르지 않아요."}
+        except PdfError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "page": n, "png": base64.b64encode(png).decode("ascii")}
+
     # ── 설정 서랍: 키 저장 ──────────────────────────────────────
     def save_key(self, provider: str, key: str) -> dict[str, Any]:
         """명령줄 set-key 와 같은 파일·같은 칸에 저장한다. 저장한 키는 돌려보내지 않는다."""
@@ -392,6 +436,46 @@ class Api:
         self._pdf = path
         warn = "" if doc.has_text else "글자가 없는 스캔본이라 쪽수 대조는 건너뛰어요"
         return {**base, "ok": True, "info": f"{doc.count}쪽 · {size}", "pages": doc.count, "warn": warn}
+
+
+def _file_key(model: str) -> str:
+    """파일 이름에 들어가는 모델 이름 — 설정의 모델 이름(소문자) 그대로: 노트_claude.md (agent.lecture.file_key 와 같음)."""
+    return model
+
+
+def _load_questions(path: Path) -> tuple[list[dict[str, Any]], str]:
+    if not path.is_file():
+        return [], ""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        items = data.get("questions") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError
+    except (ValueError, OSError):
+        return [], f"{path.name} 을 읽지 못했어요(형식이 깨짐)."
+    return [q for q in items if isinstance(q, dict) and q.get("question")], ""
+
+
+def note_stats(note: str) -> dict[str, Any]:
+    """노트에서 쪽수 표시가 붙은 쪽 목록과, '개념 정리'에서 쪽수 없는(녹음만 근거) 줄 수를 센다.
+    녹음만 근거는 PDF 를 넣고 만든 노트일 때만 센다(양식: docs/design.md 5.4)."""
+    pages: list[int] = []
+    for m in PAGE_REF.finditer(note):
+        for n in re.findall(r"\d+", m.group()):
+            if int(n) not in pages:
+                pages.append(int(n))
+    meta = next((ln for ln in note.splitlines() if ln.startswith(">")), "")
+    has_pdf = bool(re.search(r"PDF .*\(\d+쪽\)", meta))
+    section, with_ref, audio_only = "", 0, 0
+    for line in note.splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip()
+        elif section == "개념 정리" and re.match(r"\s*[-*] ", line):
+            if PAGE_REF.search(line):
+                with_ref += 1
+            elif has_pdf:
+                audio_only += 1
+    return {"pages": pages, "has_pdf": has_pdf, "pdf_refs": with_ref, "audio_only": audio_only}
 
 
 def _request(params: dict[str, Any]) -> dict[str, Any]:

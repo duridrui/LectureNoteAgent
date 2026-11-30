@@ -65,21 +65,59 @@ def load_pdf(path: Path) -> PdfDoc:
         doc.close()
 
 
-def render_page_png(path: Path, number: int, width: int = 360) -> bytes:
-    """노트 화면 오른쪽 'PDF 대조' 칸의 쪽 그림."""
-    import io
+def page_count(path: Path) -> int:
+    import pypdfium2 as pdfium
+    try:
+        doc = pdfium.PdfDocument(str(path))
+    except pdfium.PdfiumError as e:
+        raise PdfError(f"PDF 를 열 수 없습니다(암호가 걸렸거나 깨진 파일): {path.name}") from e
+    try:
+        return len(doc)
+    finally:
+        doc.close()
 
+
+MAX_PIXELS = 4_000_000  # 쪽 그림 하나의 화소 상한(RGB 약 12MB)
+
+
+def fit_scale(page_w: float, page_h: float, width: int, max_pixels: int = MAX_PIXELS) -> float:
+    """쪽을 폭 width 로 그릴 배율. 아주 길거나 좁은 쪽은 화소가 max_pixels 를 넘지 않게 줄인다."""
+    if not (page_w > 0 and page_h > 0):
+        raise PdfError("쪽 크기를 읽을 수 없습니다(폭이나 높이가 0).")
+    scale = width / page_w
+    if page_w * page_h * scale * scale > max_pixels:
+        scale = (max_pixels / (page_w * page_h)) ** 0.5
+    return scale
+
+
+def render_page_png(path: Path, number: int, width: int = 360, max_pixels: int = MAX_PIXELS) -> bytes:
+    """노트 화면 오른쪽 'PDF 대조' 칸의 쪽 그림.
+    Pillow 없이 pdfium 이 그린 화소를 PNG 로 직접 묶는다(설치 파일에 라이브러리를 하나 덜 넣게).
+    아주 긴 쪽이 든 PDF 에서 메모리가 모자라지 않게 화소 수에 상한을 둔다(fit_scale)."""
     import pypdfium2 as pdfium
     doc = pdfium.PdfDocument(str(path))
     try:
+        if not 1 <= number <= len(doc):
+            raise PdfError(f"없는 쪽입니다: p.{number} (1~{len(doc)}쪽)")
         page = doc[number - 1]
-        scale = width / page.get_width()
-        img = page.render(scale=scale).to_pil()
-        out = io.BytesIO()
-        img.save(out, format="PNG")
-        return out.getvalue()
+        scale = fit_scale(page.get_width(), page.get_height(), width, max_pixels)
+        bitmap = page.render(scale=scale, rev_byteorder=True)  # BGR → RGB 순서로
+        return _png(bitmap.width, bitmap.height, bitmap.stride, bitmap.n_channels, bytes(bitmap.buffer))
     finally:
         doc.close()
+
+
+def _png(width: int, height: int, stride: int, channels: int, pixels: bytes) -> bytes:
+    import struct
+    import zlib
+    color = {1: 0, 3: 2, 4: 6}[channels]  # 회색 · RGB · RGBA
+    row = width * channels
+    raw = b"".join(b"\0" + pixels[y * stride:y * stride + row] for y in range(height))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    head = struct.pack(">IIBBBBB", width, height, 8, color, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
 
 
 def _clean(text: str) -> str:

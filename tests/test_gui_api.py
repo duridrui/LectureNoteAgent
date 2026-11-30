@@ -283,3 +283,53 @@ def test_cancel_while_asking_means_no_overwrite(run_env):
     out = finish(api)
     assert (folder / "노트_fake.md").read_text(encoding="utf-8") == "옛 노트"
     assert [e for e in out["events"] if e["kind"] == "job_end"][0]["status"] == "cancelled"
+
+
+# ── 노트·문제 보기 ────────────────────────────────────────────
+def test_results_after_run(run_env):
+    api, folder = run_env
+    client = agent_script()
+    client.key = "Ollama"  # 실제 Ollama 어댑터와 같은 key — 파일 이름은 소문자(노트_ollama.md)
+    api._make_client = lambda settings, model: client
+    api.start(run_params())
+    finish(api)
+    r = api.results("시험", "ollama")
+    assert r["ok"] and r["note_file"] == "노트_ollama.md" and r["label"] == "Ollama Qwen" and r["tier"] == "loc"
+    assert "## 교수님 강조" in r["note"] and r["questions_file"] == "문제_ollama.json"
+    assert r["questions"][0]["question"] == "역전파란?" and r["questions"][0]["pages"] == [3]
+    assert r["stats"]["pages"] == [3] and r["pdf"] is None
+    assert api.results("시험", "claude")["ok"] is False
+    assert api.results("", "ollama")["ok"] is False
+
+
+def test_results_with_broken_questions_file(run_env):
+    api, folder = run_env
+    (folder / "노트_groq.md").write_text(NOTE, encoding="utf-8")
+    (folder / "문제_groq.json").write_text("{깨짐", encoding="utf-8")
+    r = api.results("시험", "groq")
+    assert r["ok"] and r["questions"] == [] and "깨짐" in r["questions_error"]
+
+
+def test_note_stats_counts_page_refs_and_audio_only_lines():
+    from lecture_note_agent.gui_api import note_stats
+    note = ("# 강의 노트\n\n> 만든 날 · 모델 m · 구간 2개 · PDF 강의.pdf (12쪽)\n\n## 개념 정리\n"
+            "- 정의 (p.3)\n- 두 쪽 (p.4, p.12)\n- 녹음에만 있음\n\n## 교수님 강조\n- 범위 (p.3~5)\n")
+    assert note_stats(note) == {"pages": [3, 4, 12, 5], "has_pdf": True, "pdf_refs": 2, "audio_only": 1}
+    # PDF 없이 만든 노트는 '녹음만 근거'를 세지 않는다
+    assert note_stats(note.replace("PDF 강의.pdf (12쪽)", "PDF 없음 — 쪽수 대조 생략"))["audio_only"] == 0
+
+
+def test_pdf_page_renders_png(env):
+    pdfium = pytest.importorskip("pypdfium2")
+    import base64
+    api, tmp_path, _, picks = env
+    assert api.pdf_page(1)["ok"] is False  # PDF 를 고르기 전
+    doc = pdfium.PdfDocument.new()
+    doc.new_page(400, 300)
+    path = tmp_path / "강의.pdf"
+    doc.save(str(path))
+    picks["pdf"] = str(path)
+    api.pick_file("pdf")
+    r = api.pdf_page(1)
+    assert r["ok"] and base64.b64decode(r["png"]).startswith(b"\x89PNG\r\n\x1a\n")
+    assert "없는 쪽" in api.pdf_page(2)["error"] and api.pdf_page("x")["ok"] is False

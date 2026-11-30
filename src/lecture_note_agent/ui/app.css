@@ -98,6 +98,40 @@ label.l{font-size:12px;font-weight:600;color:var(--t2);margin-bottom:4px;display
 .modal{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:460px;max-width:calc(100% - 32px);padding:20px;z-index:8;display:flex;flex-direction:column;gap:12px;background:#12151B;border-color:var(--line2);box-shadow:0 24px 60px rgba(0,0,0,.5)}
 .modal p{color:var(--t2);line-height:22px}.modal p b{color:var(--t);font-family:var(--mono);font-weight:400}
 
+/* ── ③ 노트·문제 ── */
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);padding:0 20px;height:44px;flex:none;align-items:flex-end}
+.tabs [role=tab]{height:40px;padding:0 16px;display:flex;align-items:center;font-size:14px;font-weight:600;color:var(--t3)}
+.tabs [role=tab]:hover{color:var(--t2)}.tabs [role=tab].on{color:var(--t);box-shadow:0 -2px 0 var(--blue) inset}
+.tabs-right{align-self:center;display:flex;gap:8px;align-items:center;padding-bottom:4px}.tabs-right b{font-size:13px}
+.note{flex:1;min-width:0;padding:4px 12px 16px 0;overflow-y:auto;user-select:text}
+.note>*{max-width:860px}
+.note h3{font-size:20px;line-height:28px;font-weight:700;margin:0 0 4px}
+.note h4{font-size:18px;line-height:26px;font-weight:700;margin:18px 0 6px}.note h5{font-size:15px;line-height:22px;font-weight:700;margin:12px 0 4px;color:var(--t)}
+.note p,.note li{font-size:14px;line-height:23px;color:var(--t2)}.note li{margin:2px 0}.note ul,.note ol{padding-left:20px}.note b{color:var(--t)}
+.note .meta{font-size:12px;color:var(--t3);margin-bottom:8px}
+.note .chip{vertical-align:1px;margin-left:2px}
+.hl{display:flex;gap:10px;align-items:flex-start;padding:8px 12px;border-radius:8px;background:rgba(255,255,255,.06);border-left:3px solid #fff;margin:8px 0;color:var(--t)!important;font-size:14px;line-height:22px}
+.hl .chip{flex:none}
+.pdfp{width:clamp(340px,32%,640px);flex:none;display:flex;flex-direction:column;gap:10px;min-height:0}
+.pview{border-radius:8px;background:var(--s1);border:1px solid var(--line);min-height:120px;display:grid;place-items:center;overflow:hidden;flex:none}
+.pview img{display:block;width:100%;height:auto;background:#fff}
+.pview .cap2{padding:16px;text-align:center;line-height:18px}
+.prows{display:flex;flex-direction:column;gap:8px;overflow-y:auto;min-height:0;flex:1}
+.prow{display:flex;gap:10px;align-items:flex-start;padding:10px;border-radius:12px;background:var(--s1);border:1px solid var(--line);width:100%}
+.prow:hover{background:var(--s2)}.prow.on{border-color:var(--blue);background:rgba(91,140,255,.08)}.prow p{font-size:12px;line-height:17px;color:var(--t2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.qlist{flex:0 0 300px;gap:8px;overflow-y:auto;padding:2px}
+.qbody{flex:1;gap:12px;overflow-y:auto;user-select:text;padding:2px}
+.q{padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--s1);display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:19px;color:var(--t2);width:100%}
+.q span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.q:hover{background:var(--s2)}.q.on{border-color:var(--blue);background:rgba(91,140,255,.08);color:var(--t)}.q em{font:700 12px var(--mono);font-style:normal;color:var(--t3);margin-top:1px;flex:none}
+.q .sc{margin-left:auto;flex:none}
+.ans{padding:12px 14px;border-radius:10px;background:var(--s2);border:1px solid var(--line2);font-size:14px;line-height:22px;color:var(--t)}
+.ans h6{font-size:12px;color:var(--t3);font-weight:600;margin-bottom:2px}.ans+.ans{margin-top:-4px}
+.choices{display:flex;flex-direction:column;gap:6px}
+.choice{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--s1);font-size:14px;line-height:20px;color:var(--t2);width:100%}
+.choice i{font:700 12px var(--mono);font-style:normal;color:var(--t3)}
+.empty-note{color:var(--t3);padding:24px 0}
+
 /* ── 설정 서랍 (폭 440, 오른쪽에서) ── */
 .dim{position:absolute;inset:0;background:rgba(5,6,8,.55);z-index:5}
 .drawer{position:absolute;right:0;top:0;bottom:0;width:440px;max-width:100%;background:#12151B;border-left:1px solid var(--line2);padding:20px;display:flex;flex-direction:column;gap:14px;z-index:6;box-shadow:-20px 0 40px rgba(0,0,0,.4);overflow-y:auto;overflow-x:hidden}

@@ -97,6 +97,28 @@
     </div>
   </main>
 
+  <!-- ③ 노트·문제 -->
+  <section class="screen" id="s-result" hidden>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="note" class="on">노트</button>
+      <button role="tab" data-tab="quiz">예상 문제</button>
+      <div style="flex:1"></div>
+      <div class="tabs-right" id="tabs-right"></div>
+    </div>
+    <div class="ct" id="tab-note">
+      <article class="note" id="note"></article>
+      <aside class="pdfp">
+        <div class="ctt" style="font-size:14px">강의 PDF 대조 <span class="cap2" id="pdf-label"></span></div>
+        <div class="pview" id="pview"></div>
+        <div class="prows" id="prows"></div>
+      </aside>
+    </div>
+    <div class="ct" id="tab-quiz" hidden>
+      <div class="col qlist" id="qlist"></div>
+      <div class="col qbody" id="qbody"></div>
+    </div>
+  </section>
+
   <!-- 아래 상태줄: 에이전트가 열 수 있는 곳(늘 보임) -->
   <footer class="sb">
     <span class="lk"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>강의 폴더 1곳만 열림 · 읽기·쓰기 · 삭제 막힘</span>
