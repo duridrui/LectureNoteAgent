@@ -39,7 +39,7 @@ def test_full_run_from_existing_transcript(tmp_path):
         reply("", call("transcript_sections")),
         reply("", call("note_section", "a", section=1), call("note_section", "b", section=2)),
         reply("", call("merge_notes")),
-        reply("", call("read_text_file", path="노트_Fake.md")),
+        reply("", call("read_text_file", path="노트_fake.md")),
         reply("", call("save_questions", questions=[Q])),
         reply("노트와 문제를 저장했습니다."),
     ])
@@ -47,9 +47,9 @@ def test_full_run_from_existing_transcript(tmp_path):
     res = run_lecture(job, on_event=events.append)
     assert res.status == "done", res.error
     assert all(e.kind != "tool_error" for e in events), [e.detail for e in events if e.kind == "tool_error"]
-    note = job.store.read_text("노트_Fake.md")
+    note = job.store.read_text("노트_fake.md")
     assert note.startswith("# 시험 강의 노트\n\n> 만든 날") and "PDF 없음" in note
-    data = json.loads(job.store.read_text("문제_Fake.json"))
+    data = json.loads(job.store.read_text("문제_fake.json"))
     assert data["questions"] == [{**{k: Q[k] for k in ("type", "question", "answer", "rubric")}, "pages": [1]}]
     # 녹음·PDF 가 없으면 그 도구는 아예 보이지 않는다
     assert {t.spec.name for t in job.tools()} >= {"note_section"} and "transcribe_audio" not in {
@@ -74,10 +74,10 @@ def test_tool_guards(tmp_path):
 
 def test_overwrite_refused_is_reported_to_model(tmp_path):
     job = make_job(tmp_path, dispatching([]))
-    job.store.write_text("문제_Fake.json", "{}")
+    job.store.write_text("문제_fake.json", "{}")
     with pytest.raises(ToolError, match="덮어쓰기를 거절"):
         job.save_questions({"questions": [Q]})
-    assert job.store.read_text("문제_Fake.json") == "{}"
+    assert job.store.read_text("문제_fake.json") == "{}"
 
 
 def test_needs_audio_or_transcript(tmp_path):

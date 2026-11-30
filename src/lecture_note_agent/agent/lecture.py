@@ -36,12 +36,17 @@ _PDF_PAGES_PER_CALL = 5
 ProgressFn = Callable[[str, float], None]  # (무슨 일, 0.0~1.0)
 
 
+def file_key(client: LLMClient) -> str:
+    """파일 이름에 넣는 모델 이름 — 문서·화면 시안과 같게 소문자(노트_claude.md). 화면에 보일 이름은 client.label."""
+    return client.key.lower()
+
+
 def note_file(client: LLMClient) -> str:
-    return f"노트_{client.key}.md"
+    return f"노트_{file_key(client)}.md"
 
 
 def questions_file(client: LLMClient) -> str:
-    return f"문제_{client.key}.json"
+    return f"문제_{file_key(client)}.json"
 
 
 @dataclass

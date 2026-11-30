@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LectureNote Agent</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="win" id="app">
+
+  <!-- 위쪽 단계줄: 넣기 → 진행 → 노트·문제 -->
+  <header class="hd">
+    <button class="step on" id="step-1" data-go="input"><i>1</i>넣기</button>
+    <div class="arr"></div>
+    <button class="step" id="step-2" data-go="run" disabled><i>2</i>진행</button>
+    <div class="arr"></div>
+    <button class="step" id="step-3" data-go="result" disabled><i>3</i>노트·문제</button>
+    <div class="sp"></div>
+    <button class="ib" id="open-settings" title="설정" aria-label="설정"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></button>
+  </header>
+
+  <!-- ① 넣기 -->
+  <main class="screen" id="s-input">
+    <div class="ct">
+      <div class="col in-left">
+        <div class="card dz empty" id="audio-card">
+          <div class="file"><svg viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4"/></svg></div>
+          <div style="flex:1;min-width:0">
+            <div class="cap2">① 녹음 파일</div>
+            <div class="fn" id="audio-name">녹음 파일을 고르세요</div>
+            <div class="fm" id="audio-info">이미 있는 파일 (앱에서 녹음하지 않아요)</div>
+          </div>
+          <button class="btn sm" id="audio-clear" hidden>빼기</button>
+          <button class="btn sm" id="audio-pick">고르기</button>
+        </div>
+        <div class="card dz empty" id="pdf-card">
+          <div class="file"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 13h6M9 17h6"/></svg></div>
+          <div style="flex:1;min-width:0">
+            <div class="cap2">② 강의 PDF — 노트의 쪽수 표시에 써요 (넣지 않아도 돼요)</div>
+            <div class="fn" id="pdf-name">강의 PDF를 고르세요</div>
+            <div class="fm" id="pdf-info">PDF가 없으면 쪽수 대조 없이 노트를 만들어요</div>
+          </div>
+          <button class="btn sm" id="pdf-clear" hidden>빼기</button>
+          <button class="btn sm" id="pdf-pick">고르기</button>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <label class="l" for="title">③ 강의 이름 — 강의 폴더 이름이 돼요</label>
+          <div class="fld"><input id="title" maxlength="80" placeholder="예: 강의 01" autocomplete="off"></div>
+          <div class="cap2" id="title-note" style="margin-top:6px"></div>
+        </div>
+        <div class="card" style="padding:14px 16px">
+          <div class="ctt" style="margin-bottom:2px">④ 받아쓰기 고르기</div>
+          <div class="cap2" style="margin-bottom:10px">녹음을 글로 옮기는 도구예요. 모델과 따로 골라요.</div>
+          <div class="seg" id="stt-seg">
+            <button data-stt="local">내 PC에서 (Whisper)</button>
+            <button data-stt="groq">인터넷으로 (Groq)</button>
+          </div>
+        </div>
+      </div>
+      <div class="col in-right">
+        <div><div class="ctt">⑤ 노트 만들 모델</div><div class="cap2">하나를 골라요. 노트·예상 문제·채점에 같은 모델을 써요.</div></div>
+        <div class="col" id="model-list" role="radiogroup" aria-label="노트 만들 모델" style="gap:12px"></div>
+        <div style="flex:1"></div>
+        <div class="why" id="why"></div>
+        <div class="go">
+          <div class="cap2" style="flex:1" id="go-summary"></div>
+          <button class="btn p lg" id="start" disabled>노트 만들기 ▸</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 아래 상태줄: 에이전트가 열 수 있는 곳(늘 보임) -->
+  <footer class="sb">
+    <span class="lk"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>강의 폴더 1곳만 열림 · 읽기·쓰기 · 삭제 막힘</span>
+    <span class="d" id="sb-folder"></span>
+    <span class="sp"></span>
+    <span id="sb-right"></span>
+  </footer>
+
+  <!-- 설정 서랍 -->
+  <div class="dim" id="dim" hidden></div>
+  <aside class="drawer" id="drawer" hidden aria-label="설정">
+    <div style="display:flex;align-items:center"><div class="ctt" style="flex:1">설정</div><button class="ib" id="close-settings" aria-label="닫기">✕</button></div>
+    <div class="key-row" data-provider="claude">
+      <label class="l">Claude API 키 <span class="chip paid">유료</span></label>
+      <div class="fld key-show"><span class="mono key-masked"></span><span style="flex:1"></span><span class="chip ok key-chip">저장됨</span><button class="chip key-change">바꾸기</button></div>
+      <div class="fld key-edit"><input type="password" class="key-input" placeholder="sk-ant- 로 시작하는 키를 붙여 넣으세요" autocomplete="off" spellcheck="false"><button class="btn sm p key-save">저장</button></div>
+      <div class="msg"></div>
+    </div>
+    <div class="key-row" data-provider="groq">
+      <label class="l">Groq API 키 <span class="chip free">무료</span></label>
+      <div class="fld key-show"><span class="mono key-masked"></span><span style="flex:1"></span><span class="chip ok key-chip">저장됨</span><button class="chip key-change">바꾸기</button></div>
+      <div class="fld key-edit"><input type="password" class="key-input" placeholder="gsk_ 로 시작하는 키를 붙여 넣으세요" autocomplete="off" spellcheck="false"><button class="btn sm p key-save">저장</button></div>
+      <div class="msg"></div>
+    </div>
+    <div>
+      <label class="l">Ollama 주소 <span class="chip loc">로컬</span> <span class="cap2">키 없음</span></label>
+      <div class="fld"><span class="mono" id="ollama-url"></span><span style="flex:1"></span><span class="chip" id="ollama-chip">확인 중</span></div>
+    </div>
+    <div class="cap2" style="margin-top:-2px">키는 이 PC의 설정 파일에만 저장돼요. 저장소(GitHub)에는 올라가지 않아요.<br><span id="settings-file"></span></div>
+    <div class="card" style="padding:14px">
+      <div style="display:flex;gap:8px;align-items:center"><svg style="width:16px;height:16px;stroke:var(--ok);fill:none;stroke-width:1.8" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><div class="ctt" style="font-size:14px">에이전트가 열 수 있는 곳</div></div>
+      <div class="fld" style="margin-top:10px"><span class="mono" id="drawer-folder" style="font-size:11.5px"></span></div>
+      <div class="perm"><span class="chip ok">읽기 ✓</span><span class="chip ok">쓰기 ✓</span><span class="chip err">삭제 ✗ 막힘</span></div>
+      <div class="cap2" style="margin-top:8px">강의 이름마다 이 폴더 하나만 열려요. 다른 폴더·파일은 에이전트가 볼 수 없어요.</div>
+    </div>
+  </aside>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
