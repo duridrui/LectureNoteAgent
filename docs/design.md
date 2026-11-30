@@ -73,6 +73,11 @@
 
 - PyInstaller로 묶고 Inno Setup 설치 마법사로 배포한다(설치·제어판 등록·제거·바로가기).
 - 사용자 PC에 Python이나 Node.js를 따로 설치하라고 요구하지 않는다(5.3).
+  설치 파일에 파이썬 실행 환경, 휴대용 Node.js와 filesystem MCP 서버, 로컬 받아쓰기(faster-whisper)를 함께 넣는다.
+  GPU용 CUDA 라이브러리는 크기 때문에 넣지 않으며, 없으면 CPU로 받아쓴다. Whisper 모델은 처음 쓸 때 내려받는다.
+- 관리자 권한 없이 사용자별로 설치한다(`%LOCALAPPDATA%\Programs\LectureNoteAgent`). 시작 메뉴 바로가기를 만들고, 바탕화면 바로가기는 고를 수 있다.
+- 제거하면 설치한 파일·바로가기·제어판 등록만 지운다. 사용자 자료(`문서\LectureNoteAgent`의 강의 폴더, `%APPDATA%\LectureNoteAgent\settings.json`)는 남긴다.
+- 설치 파일은 `installer\build.ps1` 하나로 만든다(Node.js 받기·해시 확인 → MCP 서버 받기 → PyInstaller → Inno Setup).
 
 ### 2.10 에이전트 루프
 
@@ -189,7 +194,11 @@ LectureNoteAgent/
 │  ├─ note_html.py           html 노트 한 장 만들기 (2.12)
 │  └─ ui/                    세 화면
 ├─ tests/
-├─ installer/                Inno Setup 스크립트
+├─ installer/
+│  ├─ build.ps1              설치 파일을 한 번에 만드는 스크립트
+│  ├─ launch.py              PyInstaller 진입 스크립트
+│  ├─ lecture_note_agent.spec  PyInstaller 묶음 정의
+│  └─ LectureNoteAgent.iss   Inno Setup 설치 마법사 스크립트
 └─ results/                  실행 결과
 ```
 

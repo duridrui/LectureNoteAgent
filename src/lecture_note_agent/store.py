@@ -50,7 +50,7 @@ class _Missing(StoreError):
 class Entry:
     name: str
     is_dir: bool
-    size: int = 0
+    size: int | None = None  # 바이트. 모르면 None(MCP 서버의 목록은 크기를 주지 않는다)
 
 
 class FolderStore(Protocol):
@@ -135,7 +135,7 @@ class _GuardedStore:
         st = self._stat(f)
         if st is None or st.is_dir:
             raise StoreError(f"파일이 없습니다: {path}")
-        if st.size > MAX_READ_BYTES:
+        if st.size is not None and st.size > MAX_READ_BYTES:
             raise StoreError(f"파일이 너무 큽니다({st.size // 1024}KB): {path}")
         return self._read(f)
 
@@ -193,7 +193,7 @@ class LocalFolderStore(_GuardedStore):
         if not f.exists():
             return None
         is_dir = f.is_dir()
-        return Entry(f.name, is_dir, 0 if is_dir else f.stat().st_size)
+        return Entry(f.name, is_dir, None if is_dir else f.stat().st_size)
 
     def _ls(self, d: Path) -> list[Entry]:
         return [e for e in map(self._stat, d.iterdir()) if e is not None]

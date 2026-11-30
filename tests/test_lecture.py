@@ -220,3 +220,16 @@ def test_needs_audio_or_transcript(tmp_path):
     job = LectureJob("빈 강의", LocalFolderStore(tmp_path / "빈"), dispatching([]), Settings())
     with pytest.raises(ValueError, match="전사.txt"):
         run_lecture(job)
+
+
+def test_scanned_pdf_hides_the_pdf_tool_and_says_why(tmp_path):
+    """글자가 없는 PDF(스캔본)면 PDF 읽기 도구를 보여 주지 않고, 작업 안내에 대조를 생략한다고 적는다."""
+    pdfium = pytest.importorskip("pypdfium2")
+    doc = pdfium.PdfDocument.new()
+    doc.new_page(200, 150)
+    scanned = tmp_path / "스캔본.pdf"
+    doc.save(str(scanned))
+    job = make_job(tmp_path, dispatching([]))
+    job.pdf = scanned
+    assert "read_pdf" not in {t.spec.name for t in job.tools()}
+    assert "스캔본" in job.pdf_status() and "쪽수 대조를 생략" in job.goal()

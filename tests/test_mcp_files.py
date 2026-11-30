@@ -37,6 +37,7 @@ def test_store_uses_mcp_for_every_file_access(files, log, tmp_path):
     assert store.write_text("작업/구간_01.md", "가\n나") is True
     assert store.read_text("작업/구간_01.md") == "가\n나"
     assert [(e.name, e.is_dir) for e in store.list_dir()] == [("작업", True)]
+    assert store.list_dir("작업")[0].size is None  # 서버 목록에는 크기가 없다 — 0 으로 꾸미지 않는다
     assert {"create_directory", "write_file", "read_text_file", "list_directory"} <= set(log)
     assert "move_file" not in log
 

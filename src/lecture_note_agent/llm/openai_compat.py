@@ -74,7 +74,9 @@ def to_openai_messages(messages: list[Message]) -> list[dict[str, Any]]:
         if m.role == "tool":
             out.append({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.text or "(빈 결과)"})
         elif m.role == "assistant":
-            msg: dict[str, Any] = {"role": "assistant", "content": m.text or None}
+            # 글이 없을 때: 도구 호출이 있으면 content 를 비워도 되지만, 둘 다 없으면 빈 글로 보낸다
+            # (Ollama 는 content 가 null 이고 도구 호출도 없는 메시지를 400 으로 거절한다).
+            msg: dict[str, Any] = {"role": "assistant", "content": m.text or (None if m.tool_calls else "")}
             if m.tool_calls:
                 msg["tool_calls"] = [
                     {"id": c.id, "type": "function",

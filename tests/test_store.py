@@ -118,9 +118,9 @@ def test_same_file_under_another_spelling_still_asks(make_store, tmp_path):
     asked = []
     (tmp_path / "노트_Claude.md").write_text("처음", encoding="utf-8")
     s = make_store(tmp_path, lambda p: asked.append(p) or False)
-    case_sensitive = not (tmp_path / "노트_claude.md").exists()
-    for name in ("노트_Claude.md", unicodedata.normalize("NFD", "노트_Claude.md")):
-        assert s.write_text(name, "다시") is False
-    if not case_sensitive or isinstance(s, McpFolderStore):  # MCP 판은 파일 시스템을 몰라 늘 같은 파일로 본다
-        assert s.write_text("노트_claude.md", "다시") is False
+    for name in ("노트_Claude.md", "노트_claude.md", unicodedata.normalize("NFD", "노트_Claude.md")):
+        # 같은 파일인지는 파일 시스템마다 다르다(맥은 둘 다 같은 파일, 윈도우는 대소문자만 같은 파일).
+        # MCP 판은 파일 시스템을 몰라 늘 같은 파일로 보고 묻는다.
+        if (tmp_path / name).exists() or isinstance(s, McpFolderStore):
+            assert s.write_text(name, "다시") is False, name
     assert (tmp_path / "노트_Claude.md").read_text(encoding="utf-8") == "처음"

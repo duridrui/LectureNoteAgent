@@ -132,11 +132,26 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
     except ImportError as e:
         raise SttError("로컬 Whisper(faster-whisper)가 설치되어 있지 않습니다. "
                        "설정에서 'Groq' 받아쓰기를 고르거나 설치판을 써 주세요.") from e
-    model = _load_whisper(WhisperModel, model_name)
     try:
-        seg_iter, info = model.transcribe(str(path), language="ko", vad_filter=True, beam_size=5)
+        return _transcribe_with(WhisperModel, model_name, "cuda", path, on_progress, cancelled)
+    except (Cancelled, SttError):
+        raise
+    except Exception:
+        # GPU 로 못 한 경우. CUDA 라이브러리(cuBLAS·cuDNN)가 없으면 모델을 만들 때가 아니라
+        # 받아쓰기를 시작할 때 실패하기도 해서, 어느 쪽이든 CPU 로 처음부터 다시 한다.
+        on_progress(0.0)
+    try:
+        return _transcribe_with(WhisperModel, model_name, "cpu", path, on_progress, cancelled)
+    except (Cancelled, SttError):
+        raise
     except Exception as e:
-        raise SttError(f"받아쓰기를 시작하지 못했습니다: {e}") from e
+        raise SttError(f"받아쓰지 못했습니다(Whisper 모델 '{model_name}' 은 처음에 인터넷으로 받아야 함): {e}") from e
+
+
+def _transcribe_with(cls: Any, model_name: str, device: str, path: Path, on_progress: ProgressFn,
+                     cancelled: CancelFn) -> list[Segment]:
+    model = cls(model_name, device=device, compute_type="float16" if device == "cuda" else "int8")
+    seg_iter, info = model.transcribe(str(path), language="ko", vad_filter=True, beam_size=5)
     total = float(getattr(info, "duration", 0) or 0) or 1.0
     segments: list[Segment] = []
     for s in seg_iter:  # 제너레이터 — 도는 동안 실제로 받아쓴다
@@ -145,17 +160,6 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
         segments.append(Segment(float(s.start), float(s.end), s.text.strip()))
         on_progress(min(1.0, s.end / total))
     return drop_repeats(segments)
-
-
-def _load_whisper(cls: Any, name: str) -> Any:
-    """GPU 를 먼저 쓰고, CUDA 라이브러리가 없으면 CPU 로 내려간다."""
-    try:
-        return cls(name, device="cuda", compute_type="float16")
-    except Exception:
-        try:
-            return cls(name, device="cpu", compute_type="int8")
-        except Exception as e:
-            raise SttError(f"Whisper 모델 '{name}' 을 불러오지 못했습니다(처음엔 인터넷으로 받아야 함): {e}") from e
 
 
 def _field(obj: Any, name: str) -> Any:

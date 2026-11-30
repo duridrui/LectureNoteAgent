@@ -126,7 +126,9 @@ class LectureJob:
         entries = self.store.list_dir(str(args.get("path") or "."))
         if not entries:
             return "(빈 폴더)"
-        return "\n".join(f"[폴더] {e.name}" if e.is_dir else f"[파일] {e.name} ({_size(e.size)})" for e in entries)
+        # 크기를 모르면(MCP 서버 목록) 적지 않는다 — 0B 로 적으면 모델이 빈 파일로 읽는다
+        return "\n".join(f"[폴더] {e.name}" if e.is_dir else f"[파일] {e.name}" + (f" ({_size(e.size)})" if e.size is not None else "")
+                         for e in entries)
 
     def read_text_file(self, args: dict[str, Any]) -> str:
         text = self.store.read_text(str(args["path"]))

@@ -67,6 +67,9 @@ def test_openai_messages_shape():
     out = to_openai_messages(HISTORY)
     assert [m["role"] for m in out] == ["user", "assistant", "tool", "tool"]
     assert out[1]["tool_calls"][1]["function"]["arguments"] == '{"pages": [1]}'
+    # 글도 도구 호출도 없는 답은 null 이 아니라 빈 글로 보낸다(Ollama 가 null 을 거절)
+    assert to_openai_messages([Message("assistant", "")]) == [{"role": "assistant", "content": ""}]
+    assert to_openai_messages([Message("assistant", "", tool_calls=(ToolCall("t", "x", {}),))])[0]["content"] is None
 
 
 def _oa(content=None, tool_calls=None, finish="stop"):
