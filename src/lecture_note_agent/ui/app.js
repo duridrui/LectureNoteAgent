@@ -551,8 +551,8 @@ async function openHtml() {
 }
 
 function inline(t) {
-  // 쪽수 자리의 빈 표시 '(p.-)'는 쪽수가 아니므로 지운다(note_html.NO_PAGE 와 같은 규칙)
-  let h = esc(t.replace(/\s*\(\s*p\.\s*[-–—?]*\s*\)/g, '')).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  // 쪽수 자리의 빈 표시 '(p.-)'·'(p.? 없음)'은 쪽수가 아니므로 지운다(note_html.NO_PAGE 와 같은 규칙)
+  let h = esc(t.replace(/\s*\(\s*p\.\s*[-–—?]*\s*(?:없음)?\s*\)/g, '')).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
   h = h.replace(/\[(\d{1,2}:\d{2}(?::\d{2})?)\]/g, '<span class="tsr">$1</span>'); // 받아쓰기 시각 [mm:ss]
   return h.replace(PAGE_RE, m => pagesOf(m).map(n => `<button class="chip pg" data-page="${n}" title="PDF ${n}쪽 보기">p.${n}</button>`).join(' '));
 }

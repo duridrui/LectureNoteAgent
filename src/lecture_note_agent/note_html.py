@@ -28,8 +28,8 @@ from .transcript import Section, Segment, clock
 PAGE_REF = re.compile(r"\(\s*p\.\s*\d+(?:\s*[,~\-–·]\s*(?:p\.\s*)?\d+)*\s*\)")
 # 받아쓰기 시각: [12:40] · [1:02:03]
 TIME_REF = re.compile(r"\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]")
-# 모델이 쪽수 자리에 남기는 빈 표시 '(p.-)' · '(p.?)' — 쪽수가 아니므로 지운다
-NO_PAGE = re.compile(r"\s*\(\s*p\.\s*[-–—?]*\s*\)")
+# 모델이 쪽수 자리에 남기는 빈 표시 '(p.-)' · '(p.?)' · '(p.? 없음)' — 쪽수가 아니므로 지운다
+NO_PAGE = re.compile(r"\s*\(\s*p\.\s*[-–—?]*\s*(?:없음)?\s*\)")
 QUOTE = re.compile(r"^강의에서 한 말\s*[:：]\s*")
 EXAMPLE = re.compile(r"^예시\s*[:：]\s*")
 STAR = re.compile(r"^\*\*강조\*\*\s*[:：]?\s*")
@@ -334,7 +334,7 @@ def render_note_html(*, title: str, model_label: str, file_name: str, note_md: s
 <section id="s-4" class="quiz"><h2>예상 문제 <small>{len(questions)}문제 · 정답은 접혀 있어요</small></h2>
 <div class="lead">{"먼저 풀어 보고, 아래 단추로 정답과 채점 기준을 열어 맞춰 보세요." if questions else "예상 문제는 아직 없어요."}</div>
 {qs}</section>
-<section id="s-5"><h2>받아쓰기 전문 <small>녹음을 글로 옮긴 원문 · 총 {len(tr.segs)}줄</small></h2>
+<section id="s-5" class="txall"><h2>받아쓰기 전문 <small>녹음을 글로 옮긴 원문 · 총 {len(tr.segs)}줄</small></h2>
 <div class="lead">녹음을 글로 옮긴 그대로예요. 노트 문장의 「받아쓰기 시각」을 누르면 여기로 와요.</div>
 {full}</section>
 <div class="end">LectureNote Agent가 만든 노트 · {escape(file_name)} · 강의 폴더 안에 저장됨</div>
@@ -399,7 +399,7 @@ html{background:var(--bg)}
 .nt .ans{margin-top:12px;padding:12px 16px;background:var(--bg);border:1px solid var(--line2);border-radius:4px;font-size:16px;line-height:26px;color:var(--t)}.nt .ans .l{font-size:12px;line-height:16px;color:var(--t3);display:block;margin-bottom:2px}
 .nt .rub{list-style:none;padding:0;margin-top:10px}.nt .rub li{padding:6px 0;border-bottom:1px solid var(--line2);font-size:15px;line-height:24px;color:var(--t2)}
 .nt .end{margin-top:48px;padding-top:16px;border-top:1px solid var(--line);font-size:13px;line-height:20px;color:var(--t3)}
-@media print{html,body{background:#fff!important}.nt{background:#fff!important;color:#222!important}.nt *{background:transparent!important;color:#222!important;box-shadow:none!important;border-color:#bbb!important}.nt h1,.nt h2,.nt h3,.nt .sum li,.nt b{color:#000!important}.nt .toc{display:none}.nt details{display:none!important}.nt .quiz{display:none!important}}
+@media print{html,body{background:#fff!important}.nt{background:#fff!important;color:#222!important}.nt *{background:transparent!important;color:#222!important;box-shadow:none!important;border-color:#bbb!important}.nt h1,.nt h2,.nt h3,.nt .sum li,.nt b{color:#000!important}.nt .toc{display:none}.nt details{display:none!important}.nt .quiz,.nt .txall{display:none!important}}
 """
 
 __all__ = ["render_note_html", "parse_note", "line_kind", "PAGE_REF", "TIME_REF"]

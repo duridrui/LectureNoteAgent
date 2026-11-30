@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import stt
 from ..llm.base import LLMClient, LLMError, Message, ToolSpec
-from ..note_html import render_note_html
+from ..note_html import NO_PAGE, render_note_html
 from ..pdf import PdfDoc, PdfError, load_pdf, match_pages
 from ..settings import Settings
 from ..store import FolderStore, StoreError
@@ -328,7 +328,8 @@ class LectureJob:
                             f"({len(reply.text.strip())}자만 옴). 같은 도구를 다시 부르세요.")
         if not reply.text.strip():
             raise ToolError("모델이 빈 노트를 돌려주었습니다. 같은 도구를 다시 부르세요.")
-        return reply.text.strip()
+        # 지시해도 모델이 쪽수 자리에 '(p.-)' 같은 빈 표시를 남기곤 한다 — 저장하는 노트(md)에도 남지 않게 지운다.
+        return NO_PAGE.sub("", reply.text.strip())
 
     def _write(self, files: dict[str, str]) -> None:
         """한 묶음(노트 md·html 또는 문제 json)을 쓴다. 덮어쓰기 질문은 묶음마다 한 번."""

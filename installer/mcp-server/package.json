@@ -1,0 +1,9 @@
+{
+  "name": "lecture-note-agent-mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "설치 파일에 함께 넣는 filesystem MCP 서버와 그 의존성의 판을 고정한다(package-lock.json).",
+  "dependencies": {
+    "@modelcontextprotocol/server-filesystem": "2.4.1"
+  }
+}

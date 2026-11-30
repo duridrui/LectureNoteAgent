@@ -22,7 +22,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'  # 내려받기 진행 막대가 속도를 크게 떨어뜨린다
 
-# 판을 고정한다. Node 를 올리면 해시도 함께 바꾸고, 서버 판은 src\lecture_note_agent\mcp_files.py 의 SERVER_VERSION 과 같아야 한다.
+# 판을 고정한다. Node 를 올리면 해시도 함께 바꾼다. 서버 판은 installer\mcp-server\package.json 과 잠금 파일,
+# src\lecture_note_agent\mcp_files.py 의 SERVER_VERSION 세 곳이 같아야 한다.
 $NodeVersion = 'v24.22.3'
 $NodeSha256 = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f'
 $ServerPackage = '@modelcontextprotocol/server-filesystem'
@@ -72,8 +73,11 @@ if (Test-Path $NpmWork) { Remove-Item -Recurse -Force $NpmWork }
 New-Item -ItemType Directory -Force $NpmWork | Out-Null
 $env:npm_config_cache = Join-Path $Build 'npm-cache'   # 사용자 계정의 npm 캐시를 건드리지 않는다
 $env:npm_config_update_notifier = 'false'
-& (Join-Path $NodeFull 'npm.cmd') install --prefix $NpmWork --no-audit --no-fund --omit=dev "$ServerPackage@$ServerVersion"
-Check-Exit 'npm install'
+# 서버와 그 아래 의존성의 판·무결성 해시는 installer\mcp-server\package-lock.json 에 고정돼 있다.
+# npm ci 는 잠금 파일과 다르면 실패하고, --ignore-scripts 로 꾸러미의 설치 스크립트는 돌리지 않는다.
+Copy-Item (Join-Path $PSScriptRoot 'mcp-server\package.json'), (Join-Path $PSScriptRoot 'mcp-server\package-lock.json') $NpmWork
+& (Join-Path $NodeFull 'npm.cmd') ci --prefix $NpmWork --ignore-scripts --no-audit --no-fund --omit=dev
+Check-Exit 'npm ci'
 Copy-Item -Recurse (Join-Path $NpmWork 'node_modules') $NodeOut
 if (-not (Test-Path $ServerJs)) { throw "MCP 서버 파일이 없습니다: $ServerJs" }
 

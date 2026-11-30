@@ -163,3 +163,13 @@ def test_real_server_round_trip_and_folder_limit(tmp_path):
         assert again.read_text("노트_claude.md") == "둘째"
     finally:
         again.close()
+
+
+def test_bundled_server_version_is_pinned_in_the_lock_file():
+    """설치 파일에 넣는 서버 판(잠금 파일)과 앱이 기대하는 판이 같아야 한다."""
+    import json
+
+    lock = json.loads((Path(__file__).parent.parent / "installer/mcp-server/package-lock.json").read_text(encoding="utf-8"))
+    server = lock["packages"][f"node_modules/{mcp_files.SERVER_PACKAGE}"]
+    assert server["version"] == mcp_files.SERVER_VERSION and server["integrity"].startswith("sha512-")
+    assert all("integrity" in p for name, p in lock["packages"].items() if name)

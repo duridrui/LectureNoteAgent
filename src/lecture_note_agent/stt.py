@@ -47,8 +47,8 @@ def audio_duration(path: Path) -> float:
     return 0.0
 
 
-def iter_wav_chunks(path: Path, chunk_sec: int = _CHUNK_SEC) -> Iterator[tuple[float, bytes]]:
-    """녹음을 16kHz 모노 16bit WAV 조각으로 자른다. (조각 시작 초, WAV 바이트)."""
+def _iter_pcm(path: Path) -> Iterator[bytes]:
+    """녹음을 16kHz 모노 16bit PCM 으로 풀어 조금씩 내놓는다."""
     import av
     try:
         container = av.open(str(path))
@@ -59,23 +59,37 @@ def iter_wav_chunks(path: Path, chunk_sec: int = _CHUNK_SEC) -> Iterator[tuple[f
         if stream is None:
             raise SttError(f"소리 트랙이 없는 파일입니다: {path.name}")
         resampler = av.AudioResampler(format="s16", layout="mono", rate=_RATE)
-        limit = chunk_sec * _RATE * 2  # 바이트
-        buf = bytearray()
-        start = 0.0
-
-        def pcm(frames) -> None:
-            for f in frames:
-                buf.extend(bytes(f.planes[0])[: f.samples * 2])
-
         for frame in container.decode(stream):
-            pcm(resampler.resample(frame))
-            while len(buf) >= limit:
-                yield start, _wav(bytes(buf[:limit]))
-                del buf[:limit]
-                start += chunk_sec
-        pcm(resampler.resample(None))  # 남은 것 비우기
-        if len(buf) > _RATE * 2:  # 1초 미만 꼬리는 버린다
-            yield start, _wav(bytes(buf))
+            for f in resampler.resample(frame):
+                yield bytes(f.planes[0])[: f.samples * 2]
+        for f in resampler.resample(None):  # 남은 것 비우기
+            yield bytes(f.planes[0])[: f.samples * 2]
+
+
+def iter_wav_chunks(path: Path, chunk_sec: int = _CHUNK_SEC) -> Iterator[tuple[float, bytes]]:
+    """녹음을 16kHz 모노 16bit WAV 조각으로 자른다. (조각 시작 초, WAV 바이트)."""
+    limit = chunk_sec * _RATE * 2  # 바이트
+    buf = bytearray()
+    start = 0.0
+    for pcm in _iter_pcm(path):
+        buf.extend(pcm)
+        while len(buf) >= limit:
+            yield start, _wav(bytes(buf[:limit]))
+            del buf[:limit]
+            start += chunk_sec
+    if len(buf) > _RATE * 2:  # 1초 미만 꼬리는 버린다
+        yield start, _wav(bytes(buf))
+
+
+def decode_samples(path: Path) -> Any:
+    """녹음 전체를 Whisper 가 받는 모양(16kHz 모노, -1~1 float32 numpy 배열)으로 푼다.
+
+    faster-whisper 에 파일 경로를 주면 그 안에서 PyAV 로 풀지만, 그 코드는 PyAV 판에 따라 깨진다
+    (없어진 인자를 넘김). 조각 내기와 같은 우리 코드로 풀어 배열을 넘기면 판 조합에 기대지 않는다.
+    """
+    import numpy as np
+    pcm = b"".join(_iter_pcm(path))
+    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 def _wav(pcm: bytes) -> bytes:
@@ -132,8 +146,11 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
     except ImportError as e:
         raise SttError("로컬 Whisper(faster-whisper)가 설치되어 있지 않습니다. "
                        "설정에서 'Groq' 받아쓰기를 고르거나 설치판을 써 주세요.") from e
+    samples = decode_samples(path)
+    if len(samples) < _RATE:
+        raise SttError(f"녹음이 너무 짧거나 소리가 없습니다: {path.name}")
     try:
-        return _transcribe_with(WhisperModel, model_name, "cuda", path, on_progress, cancelled)
+        return _transcribe_with(WhisperModel, model_name, "cuda", samples, on_progress, cancelled)
     except (Cancelled, SttError):
         raise
     except Exception:
@@ -141,17 +158,24 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
         # 받아쓰기를 시작할 때 실패하기도 해서, 어느 쪽이든 CPU 로 처음부터 다시 한다.
         on_progress(0.0)
     try:
-        return _transcribe_with(WhisperModel, model_name, "cpu", path, on_progress, cancelled)
+        return _transcribe_with(WhisperModel, model_name, "cpu", samples, on_progress, cancelled)
     except (Cancelled, SttError):
         raise
     except Exception as e:
-        raise SttError(f"받아쓰지 못했습니다(Whisper 모델 '{model_name}' 은 처음에 인터넷으로 받아야 함): {e}") from e
+        # 모델을 처음 쓸 때는 인터넷으로 내려받는다. 그 실패일 때만 인터넷 이야기를 붙인다(다른 오류를 인터넷 탓으로 읽지 않게).
+        offline = any(word in f"{type(e).__name__} {e}".lower() for word in ("connect", "offline", "hub", "timeout", "resolve"))
+        hint = f" Whisper 모델 '{model_name}' 은 처음 한 번 인터넷으로 받아야 합니다." if offline else ""
+        raise SttError(f"받아쓰지 못했습니다: {type(e).__name__}: {e}.{hint}") from e
 
 
-def _transcribe_with(cls: Any, model_name: str, device: str, path: Path, on_progress: ProgressFn,
+def _transcribe_with(cls: Any, model_name: str, device: str, samples: Any, on_progress: ProgressFn,
                      cancelled: CancelFn) -> list[Segment]:
     model = cls(model_name, device=device, compute_type="float16" if device == "cuda" else "int8")
-    seg_iter, info = model.transcribe(str(path), language="ko", vad_filter=True, beam_size=5)
+    # 말소리 구간 걸러내기(VAD)는 쓰지 않는다. 강의실 뒤에서 녹음한 작은 소리를 '소리 없음'으로 보고
+    # 20분 가운데 1분도 남기지 않는 일이 있었다(문턱을 낮추거나 음량을 맞춰도 절반 넘게 버림).
+    # 앞 문장을 다음 구간의 실마리로 넘기지 않는 것은 조용한 구간에서 생긴 엉뚱한 문장이 뒤로 번지지 않게 하려는 것.
+    seg_iter, info = model.transcribe(samples, language="ko", beam_size=5, vad_filter=False,
+                                      condition_on_previous_text=False)
     total = float(getattr(info, "duration", 0) or 0) or 1.0
     segments: list[Segment] = []
     for s in seg_iter:  # 제너레이터 — 도는 동안 실제로 받아쓴다

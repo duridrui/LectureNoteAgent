@@ -27,6 +27,8 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
+; 설치 파일 자체의 아이콘. 바로가기와 제어판 목록은 실행 파일에 든 같은 아이콘을 쓴다.
+SetupIconFile=app.ico
 ; 묶음에 든 Node.js 와 받아쓰기 라이브러리가 64비트 전용이다.
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

@@ -32,7 +32,7 @@ hiddenimports = []
 if importlib.util.find_spec("faster_whisper"):
     # stt.py 가 함수 안에서 늦게 불러오므로 빠지지 않게 이름을 적어 둔다.
     hiddenimports.append("faster_whisper")
-    # 말소리 구간을 찾는 모델(assets/*.onnx)은 파이썬 코드가 아니라서 따로 넣어야 한다. 없으면 받아쓰기가 시작에서 멈춘다.
+    # 라이브러리에 딸린 자료 파일(assets/)은 파이썬 코드가 아니라서 따로 넣어야 한다.
     datas += collect_data_files("faster_whisper")
 
 a = Analysis(
@@ -50,6 +50,7 @@ exe = EXE(
     exclude_binaries=True,
     name="LectureNoteAgent",
     console=False,
+    icon=str(HERE / "app.ico"),  # 실행 파일·바로가기·창 제목줄에 보이는 아이콘(원본 그림은 app.svg)
     upx=False,  # 압축한 실행 파일은 백신이 잘못 잡는 일이 잦다. 설치 파일이 어차피 한 번 압축한다.
 )
 coll = COLLECT(exe, a.binaries, a.datas, upx=False, name="LectureNoteAgent")

@@ -198,7 +198,9 @@ LectureNoteAgent/
 │  ├─ build.ps1              설치 파일을 한 번에 만드는 스크립트
 │  ├─ launch.py              PyInstaller 진입 스크립트
 │  ├─ lecture_note_agent.spec  PyInstaller 묶음 정의
-│  └─ LectureNoteAgent.iss   Inno Setup 설치 마법사 스크립트
+│  ├─ LectureNoteAgent.iss   Inno Setup 설치 마법사 스크립트
+│  ├─ app.ico · app.svg      앱 아이콘(실행 파일·설치 파일·바로가기)과 원본 그림
+│  └─ mcp-server/            함께 넣는 MCP 서버의 판 고정(package.json · package-lock.json)
 └─ results/                  실행 결과
 ```
 

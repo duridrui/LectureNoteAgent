@@ -161,7 +161,8 @@ class McpFiles:
             except RuntimeError:  # 루프가 방금 닫혔다 — 이미 끝난 것
                 pass
         self._thread.join(timeout=10)
-        self._errlog.close()
+        if not self._thread.is_alive():  # 아직 끝나지 않았으면 서버가 쓰는 중일 수 있어 그대로 둔다
+            self._errlog.close()
 
     def _server_said(self) -> str:
         """서버가 stderr 에 남긴 마지막 줄들(못 떴을 때 이유)."""

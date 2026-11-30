@@ -19,9 +19,9 @@ def dispatching(agent_replies):
 
     def answer(system, messages):
         if system == NOTE_SECTION_SYSTEM:
-            return reply("### 주제 (00:00~05:00)\n- 개념")
+            return reply("### 주제 (00:00~05:00)\n- 개념 (p.-)")
         if system == MERGE_SYSTEM:
-            return reply("# 시험 강의 노트\n\n## 한눈에 요약\n- 요약")
+            return reply("# 시험 강의 노트\n\n## 한눈에 요약\n- 요약 (p.-)\n- 둘째 (p.? 없음)\n- 셋째 (p.3)")
         return script.pop(0)
     return FakeClient([], default=answer)
 
@@ -54,6 +54,7 @@ def test_full_run_from_existing_transcript(tmp_path):
     assert all(e.kind != "tool_error" for e in events), [e.detail for e in events if e.kind == "tool_error"]
     note = job.store.read_text("노트_fake.md")
     assert note.startswith("# 시험 강의 노트\n\n> 만든 날") and "PDF 없음" in note
+    assert "(p.-)" not in note and "없음)" not in note and "- 요약\n- 둘째\n- 셋째 (p.3)" in note  # 모델이 남긴 빈 쪽수 표시는 저장 전에 지운다
     data = json.loads(job.store.read_text("문제_fake.json"))
     assert data["questions"] == [{**{k: Q[k] for k in ("type", "question", "answer", "rubric")}, "pages": [1]}]
     # 녹음·PDF 가 없으면 그 도구는 아예 보이지 않는다
