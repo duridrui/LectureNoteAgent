@@ -138,6 +138,8 @@
 
 - 이 MCP 서버는 Node.js로 돈다. 설치 파일에 휴대용 Node.js를 넣고, 앱이 그 Node로 서버를 띄운다.
 - 이유: 사용자 PC에 Node.js를 따로 설치하라고 하지 않아도 되고, 설치된 Node 버전 차이로 서버가 안 뜨는 일이 없다.
+- 서버 판은 하나로 고정한다(2.4.1, Node.js 24 이상). 앱이 서버의 답 글 모양(`[FILE] 이름`)을 읽기 때문에 판이 바뀌면 함께 확인해야 한다.
+- 소스에서 실행할 때는 휴대용 Node 폴더를 환경 변수 `LNA_NODE_DIR`로 알려 주거나, 없으면 PATH의 `npx`로 같은 판을 받아 띄운다.
 
 ### 5.4 노트·문제 양식
 
@@ -155,7 +157,10 @@
 ## 6. 권한 최소화 (꼭 필요한 권한만)
 
 - **폴더 하나**: filesystem MCP 서버를 띄울 때 허용 폴더를 `문서\LectureNoteAgent\<강의 이름>` 하나로만 준다. 그 밖의 경로는 서버가 거부한다.
-- **도구 고르기**: MCP 서버가 내놓는 도구 중 `list_directory`, `read_text_file`, `write_file`, `create_directory`만 LLM에게 보여 준다. `move_file`·`edit_file` 등은 숨긴다. 이 서버에는 삭제 도구가 없다.
+- **도구 고르기**: MCP 서버가 내놓는 도구 중 `list_directory`, `read_text_file`, `write_file`, `create_directory` 네 개만 쓴다.
+  LLM이 직접 부르는 것은 보기·읽기 둘이고, 쓰기·폴더 만들기는 노트·문제를 저장하는 강의 도구가 앱 안에서 부른다.
+  `move_file`·`edit_file` 같은 나머지 도구는 앱이 서버에 보내지 않아 부를 길이 없다. 이 서버에는 삭제 도구가 없다.
+- **경로는 두 번 검사**: 앱이 먼저 강의 폴더 안 상대 경로인지 보고(절대 경로·`..`·숨김 이름·폴더 밖을 가리키는 바로가기 거부), 서버가 허용 폴더 밖이면 한 번 더 거부한다.
 - **덮어쓰기 확인**: 이미 있는 파일에 `write_file`을 부르면 앱이 사용자에게 먼저 묻는다(위험한 동작은 묻게).
 - **녹음·PDF는 읽기만**: 원본 파일은 받아쓰기·PDF 도구가 읽기만 하고, 강의 폴더로 옮기거나 고치지 않는다. 경로도 앱이 정하고 LLM은 경로를 주지 않는다.
 - **API 키**: 사용자가 앱 설정에 넣는다. 설정이 비어 있으면 환경 변수(`ANTHROPIC_API_KEY`·`GROQ_API_KEY`)에서 읽되, 파일로 옮겨 쓰지 않는다. 저장소·로그·노트 파일에 남기지 않는다.
@@ -177,7 +182,8 @@ LectureNoteAgent/
 │  ├─ agent/                 에이전트 루프·프롬프트·강의 도구
 │  ├─ llm/                   LLM 연결 (claude · groq · ollama, 같은 인터페이스)
 │  ├─ stt.py · pdf.py        받아쓰기 · PDF 읽기
-│  ├─ store.py               강의 폴더 읽기·쓰기 (filesystem MCP 연결)
+│  ├─ store.py               강의 폴더 읽기·쓰기 규칙 (MCP 판 · 파이썬 입출력 판)
+│  ├─ mcp_files.py           filesystem MCP 서버 띄우기·부르기
 │  ├─ note_html.py           html 노트 한 장 만들기 (2.12)
 │  └─ ui/                    세 화면
 ├─ tests/
