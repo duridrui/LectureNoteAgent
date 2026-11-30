@@ -25,11 +25,102 @@
 
 ## 실행 방법
 
-(구현 뒤 작성 — 설치 파일로 설치하는 방법과 소스에서 실행하는 방법)
+윈도우 10/11(64비트)에서 쓴다. 화면은 Edge WebView2 런타임으로 그린다(윈도우 11에는 들어 있다).
+
+### 1. 설치 파일로 설치해서 쓰기
+
+설치 파일은 저장소에 올려 두지 않고 `installer\build.ps1`로 만든다.
+
+```powershell
+git clone https://github.com/duridrui/LectureNoteAgent.git
+cd LectureNoteAgent
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[local-whisper]" pyinstaller
+powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python .venv\Scripts\python.exe
+```
+
+- 필요한 것: Python 3.12, [Inno Setup 6](https://jrsoftware.org/isinfo.php), 인터넷(Node.js와 MCP 서버를 받는다).
+- 약 2분 뒤 `installer\Output\LectureNoteAgent-Setup-0.1.0.exe`(약 107MB)가 생긴다.
+- 이 파일을 실행해 마법사를 따라가면 `%LOCALAPPDATA%\Programs\LectureNoteAgent`에 설치되고(관리자 권한 필요 없음, 약 400MB) 시작 메뉴에 **LectureNote Agent**가 생긴다.
+- 설치한 PC에는 Python도 Node.js도 필요 없다. 설치 파일 안에 함께 들어 있다.
+- 제거는 윈도우 설정의 앱 목록에서 한다. 만든 노트(`문서\LectureNoteAgent`)와 설정(`%APPDATA%\LectureNoteAgent\settings.json`)은 지우지 않고 남긴다.
+
+### 2. 소스에서 바로 실행하기
+
+```powershell
+git clone https://github.com/duridrui/LectureNoteAgent.git
+cd LectureNoteAgent
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[local-whisper,dev]"
+.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m lecture_note_agent.app
+```
+
+- 필요한 것: Python 3.12, 그리고 파일 도구(filesystem MCP 서버)를 띄울 **Node.js 24 이상**. `npx`가 PATH에 있으면 앱이 서버(2.4.1)를 받아 띄운다. 처음 한 번은 내려받느라 몇 초 더 걸린다.
+- Node.js를 설치하지 않고 쓰려면 Node.js와 서버가 든 폴더를 환경 변수 `LNA_NODE_DIR`로 알려 준다(`installer\build.ps1`이 만드는 `installer\build\node`가 그런 폴더다).
+- `".[local-whisper,dev]"`에서 `local-whisper`는 PC에서 받아쓰는 Whisper, `dev`는 시험(pytest)이다. 받아쓰기를 Groq로만 할 거면 `local-whisper`는 빼도 된다.
+- 화면 없이 한 편을 돌려 볼 수도 있다.
+
+```powershell
+.venv\Scripts\python -m lecture_note_agent.cli run --title 강의_01 --audio 녹음.m4a --pdf 강의.pdf --model claude
+```
+
+### 3. 모델과 키
+
+넣기 화면에서 노트를 만들 모델 하나와 받아쓰기 방식을 고른다. 키는 화면 오른쪽 위 **설정**에 넣는다.
+
+| 모델 | 준비할 것 |
+|---|---|
+| Claude Haiku 5.5 (유료) | Anthropic API 키를 설정에 넣는다 |
+| Groq (무료 한도) | Groq API 키를 설정에 넣는다. 같은 키로 받아쓰기(Groq Whisper)도 쓴다 |
+| Ollama Qwen (PC 로컬) | [Ollama](https://ollama.com)를 설치해 켜 두고 `ollama pull qwen3:8b`. 키는 필요 없다 |
+
+- 키는 `%APPDATA%\LectureNoteAgent\settings.json`에만 저장된다. 강의 폴더와 다른 곳이고, 에이전트는 이 파일을 읽을 수 없다.
+- 설정이 비어 있으면 환경 변수 `ANTHROPIC_API_KEY`·`GROQ_API_KEY`를 읽는다. 명령줄에서는 `python -m lecture_note_agent.cli set-key claude`로 넣는다(입력이 화면에 보이지 않는다).
+- Ollama는 문맥 길이가 기본값(4096)이면 긴 입력의 앞부분이 잘린다. 환경 변수 `OLLAMA_CONTEXT_LENGTH=32768`을 주고 켠다.
+- 받아쓰기 '내 PC에서 (Whisper)'는 처음 쓸 때 모델(`large-v3-turbo`)을 인터넷으로 내려받는다. CUDA 라이브러리(cuBLAS·cuDNN)가 PC에 있으면 GPU로, 없으면 **CPU로** 받아쓴다. 설치 파일에는 CUDA 라이브러리를 넣지 않았으므로 보통은 CPU다.
+- CPU 받아쓰기는 오래 걸린다. 2시간 22분짜리 녹음이 약 34분 걸렸다(아래 실행 결과). 빨리 하려면 받아쓰기를 '인터넷으로 (Groq)'로 고른다.
+
+### 4. 넣는 것과 나오는 것
+
+1. **넣기**: 녹음 파일(m4a·mp3·wav 등)을 고르고, 강의 PDF가 있으면 함께 고른다. 강의 이름을 적고 모델을 고른 뒤 [노트 만들기].
+2. **진행**: 에이전트가 지금 쓰는 도구와 쓴 순서가 보인다. 같은 이름의 노트가 이미 있으면 덮어쓸지 먼저 묻는다.
+3. **노트·문제**: 노트를 읽고, 쪽수를 누르면 그 PDF 쪽이 옆에 뜬다. 예상 문제에 답을 쓰면 채점한다.
+
+결과는 `문서\LectureNoteAgent\<강의 이름>\`에 생긴다. 에이전트가 읽고 쓸 수 있는 곳은 이 폴더 하나다.
+
+| 파일 | 내용 |
+|---|---|
+| `전사.txt` | 시각이 붙은 받아쓰기. 다음에 같은 강의를 다른 모델로 돌릴 때 다시 받아쓰지 않는다 |
+| `노트_<모델>.md` | 한눈에 요약 · 개념 정리(PDF 쪽수, 받아쓰기 시각) · 교수님 강조 · 시간순 흐름 |
+| `노트_<모델>.html` | 같은 노트를 브라우저로 읽고 인쇄하는 한 장. [html로 열기]로 연다 |
+| `문제_<모델>.json` | 예상 문제 10개 이하와 정답·채점 기준·근거 쪽 |
+
+녹음 원본과 PDF 원본은 읽기만 하고 옮기거나 고치지 않는다.
 
 ## 실행 결과
 
-(구현 뒤 `results/` 에 실행 결과를 둔다)
+같은 강의 한 편(2시간 22분 녹음 + PDF 54쪽)을 윈도우 PC에서 돌린 결과다. 표와 화면은 [results/README.md](results/README.md)에 있다.
+
+- **녹음부터 끝까지**(Claude Haiku 5.5, 받아쓰기 CPU): 38분 28초. 그중 받아쓰기가 약 34분, 노트와 문제를 만드는 데 4분 남짓. 받아쓰기 1,517줄을 14구간으로 나눠 도구를 24번 쓰고 노트 26,061자와 예상 문제 10개를 만들었다.
+- **모델 비교**(미리 만든 자막 파일을 옮긴 같은 전사문으로):
+
+| | Claude Haiku 5.5 | Ollama Qwen `qwen3:8b` | Groq |
+|---|---|---|---|
+| 걸린 시간 | 245초 | 969초 | 실행하지 않음 (API 키 없음) |
+| 노트 길이 | 27,849자 | 4,953자 | — |
+| 예상 문제 | 10개 | 10개 | — |
+
+![녹음부터 만든 노트](results/real_claude_note.png)
+
+## 알려진 한계
+
+- **받아쓰기가 없는 말을 적을 때가 있다.** 조용한 구간(시작 직후, 쉬는 시간)에서 Whisper가 '감사합니다' 같은 짧은 문장을 지어낸다. 위 실행에서는 1,517줄 중 24줄이었다. 이 줄을 걸러내는 장치는 없다.
+- **글자가 없는 PDF 쪽은 대조하지 못한다.** 그림으로만 된 쪽(스캔본)은 읽을 글자가 없어 쪽수를 붙이지 못한다(OCR은 하지 않는다). 위 PDF는 54쪽 중 9쪽에만 글자가 있어, 노트의 절반 넘는 문장에 '녹음만 근거' 표시가 붙었다.
+- **Groq 길은 실제 호출로 확인하지 못했다.** Groq 모델과 Groq 받아쓰기(큰 녹음을 조각으로 잘라 보내기)는 자동 시험으로만 확인했다.
+- **작은 모델은 노트가 짧고 용어를 틀린다.** 로컬 Qwen은 받아쓰기가 잘못 알아들은 용어를 그대로 옮기는 일이 많았다.
+- **설치 파일에 코드 서명이 없다.** 내려받은 설치 파일을 실행하면 윈도우가 경고를 띄울 수 있다.
+- 윈도우 11 한 대에서만 확인했다.
 
 ## 개발 방법
 
@@ -41,4 +132,31 @@
 ## 출처
 
 - AI 도구: Claude Code(Anthropic) — 쓰는 방법은 위 '개발 방법' 절 참고.
-- 외부 라이브러리·서버·음원 출처는 쓰는 대로 여기에 적는다.
+
+앱이 쓰는 것(판은 확인한 실행 환경 기준)
+
+| 이름 | 쓰는 곳 | 라이선스 |
+|---|---|---|
+| [anthropic](https://github.com/anthropics/anthropic-sdk-python) 2.14 | Claude 호출 | Apache-2.0 |
+| [openai](https://github.com/openai/openai-python) 3.60 | Groq·Ollama 호출(OpenAI 호환 API) | Apache-2.0 |
+| [mcp](https://github.com/modelcontextprotocol/python-sdk) 2.3 | MCP 서버 연결 | MIT |
+| [@modelcontextprotocol/server-filesystem](https://github.com/modelcontextprotocol/servers) 2.4.1 | 파일 도구(MCP 서버) | MIT·Apache-2.0 ([저장소 LICENSE](https://github.com/modelcontextprotocol/servers/blob/main/LICENSE) — MIT에서 Apache-2.0으로 옮겨 가는 중) |
+| [Node.js](https://nodejs.org) 24 | MCP 서버 실행(설치 파일에 함께 넣음) | MIT와 그 안에 든 구성 요소의 라이선스(동봉한 LICENSE) |
+| [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 1.2 · [CTranslate2](https://github.com/OpenNMT/CTranslate2) 4.9 | 로컬 받아쓰기 | MIT |
+| [PyAV](https://github.com/PyAV-Org/PyAV) 19 (FFmpeg 포함) | 녹음 풀기·자르기 | BSD-3-Clause (함께 든 FFmpeg는 libx264·libx265를 포함한 GPL 빌드) |
+| [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) 5.15 (PDFium 포함) | PDF 글자 읽기·쪽 그림 | BSD-3-Clause 또는 Apache-2.0 |
+| [pywebview](https://github.com/r0x0r/pywebview) 6.2 | 화면 창 | BSD-3-Clause |
+| [PyInstaller](https://pyinstaller.org) · [Inno Setup](https://jrsoftware.org/isinfo.php) 6 | 설치 파일 만들기 | GPL-2.0(묶은 앱에는 예외 적용) · Inno Setup License |
+| [pytest](https://pytest.org) | 자동 시험 | MIT |
+
+모델
+
+| 이름 | 쓰는 곳 | 비고 |
+|---|---|---|
+| Claude Haiku 5.5 (Anthropic) | 노트·문제·채점 | 유료 API |
+| `openai/gpt-oss-120b` · `whisper-large-v3-turbo` (Groq 제공) | 노트·문제·채점 · 받아쓰기 | Groq API. 모델 자체는 Apache-2.0 · MIT |
+| Qwen3 8B (`qwen3:8b`, [Ollama](https://ollama.com)로 실행) | 노트·문제·채점 | PC 로컬. Apache-2.0 |
+| Whisper `large-v3-turbo` (OpenAI, faster-whisper용 변환본 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`) | 로컬 받아쓰기 | 처음 쓸 때 내려받음. 원본 모델은 MIT |
+
+- MCP 서버의 하위 의존성과 판은 `installer/mcp-server/package-lock.json`에 있다.
+- 음원·그림 등 다른 사람의 자료는 저장소에 넣지 않았다. 앱 아이콘(`installer/app.svg`)은 이 프로젝트에서 만든 것이다.

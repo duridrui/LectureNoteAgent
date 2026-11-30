@@ -89,7 +89,9 @@ def decode_samples(path: Path) -> Any:
     """
     import numpy as np
     pcm = b"".join(_iter_pcm(path))
-    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    samples /= 32768.0  # 제자리에서 나눈다 — 긴 녹음에서 배열 사본을 하나 더 만들지 않게
+    return samples
 
 
 def _wav(pcm: bytes) -> bytes:

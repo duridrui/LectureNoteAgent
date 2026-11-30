@@ -17,7 +17,8 @@ dependencies = [
 [project.optional-dependencies]
 # 로컬 받아쓰기(GPU). 무거워서 선택 설치.
 local-whisper = ["faster-whisper>=1.2"]
-dev = ["pytest>=8"]
+# numpy: 로컬 받아쓰기에 넘기는 소리 배열 시험이 faster-whisper 없이도 돌게
+dev = ["pytest>=8", "numpy>=2"]
 
 [project.scripts]
 lecture-note-agent = "lecture_note_agent.app:main"
