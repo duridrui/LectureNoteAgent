@@ -6,7 +6,7 @@ pywebview 가 이 클래스의 공개 메서드를 JS 에 window.pywebview.api.<
 
 권한 최소화(docs/design.md 6절)
 - 저장된 API 키는 JS 로 돌려보내지 않는다. '설정됨' 여부와 가린 값(mask_secret)만 보낸다.
-- 키 저장은 명령줄 set-key 와 같은 설정 파일·같은 칸에 save_settings 로 한다.
+- 키 저장은 명령줄 set-key 와 같은 설정 파일·같은 칸에 update_settings 로 한다(읽고-바꾸고-쓰기를 한 잠금 안에서).
 - 녹음·PDF 는 사용자가 고른 파일을 읽기만 한다.
 - 이미 있는 노트·문제 파일을 덮어쓰기 전에 화면에 물어보고, 답을 받을 때까지 작업 스레드가 기다린다.
 
@@ -19,26 +19,30 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import math
 import os
 import re
+import shutil
 import threading
 import time
 import urllib.request
+import uuid
 import webbrowser
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import stt
+from . import gpu, ollama, stt
 from .agent.lecture import MAX_TOOL_CALLS, LectureJob, count_types, note_file, run_lecture
 from .agent.loop import AgentEvent, AgentResult
 from .agent.prompts import GRADE_SYSTEM
 from .llm import LLMError, Message, make_client
 from .note_html import PAGE_REF, line_kind
 from .pdf import PdfError, load_pdf, page_count, render_page_png
-from .paths import data_root, safe_folder_name
-from .settings import MODEL_LABELS, Settings, load_settings, mask_secret, save_settings, settings_path, with_env_keys
+from .paths import data_root, documents_dir, safe_folder_name
+from .settings import (MODEL_LABELS, STT_CHOICES, Settings, load_settings, mask_secret, settings_path, update_settings,
+                       with_env_keys)
 from .store import ConfirmFn, FolderStore, StoreError, mcp_store_problem, open_mcp_store
 from .stt import AUDIO_EXTS
 from .transcript import TRANSCRIPT_FILE
@@ -57,12 +61,21 @@ GRADE_TOKENS = 4000  # 채점 한 번의 출력 한도 — 생각(thinking)도 �
 PAGE_PX = 1200  # 쪽 그림 폭 — 창을 키우면 PDF 칸도 커지므로(최대 640, 화면 확대 포함) 넉넉히 그려 또렷하게
 
 PickFn = Callable[[str], "str | None"]  # "audio" | "pdf" → 고른 경로(취소하면 None)
+PickDirFn = Callable[[str], "str | None"]  # 지금 저장 위치 → 고른 폴더(취소하면 None)
+
+# 받아쓰기 걸린 시간(녹음 1분마다 몇 분) — 2시간 22분 녹음을 RTX 4090 GPU 로 약 2분 15초, CPU 로 약 34분 받아쓴 실측.
+# 인터넷(Groq)은 실제 호출로 재지 못해 2시간에 약 4분으로 둔다.
+STT_MIN_PER_MIN = {"gpu": 2.25 / 142.6, "cpu": 34 / 142.6, "groq": 4 / 120}
+# 노트·문제를 만드는 데 드는 분(같은 강의 실측: Claude 245초 · Qwen 969초, Groq 는 Claude 와 비슷하다고 봄)
+NOTE_MIN = {"claude": 4.0, "groq": 4.0, "ollama": 16.0}
+STT_LABEL = {"gpu": "GPU", "cpu": "CPU", "groq": "인터넷"}
+OLLAMA_CACHE_SEC = 10.0  # 입력이 바뀔 때마다 Ollama 에 묻지 않게(꺼져 있으면 Windows 는 거절에 약 2초가 걸림)
 
 
 def _probe_ollama(url: str) -> bool:
     """Ollama 가 켜져 있는지(design.md 8절 '시작 전에 연결을 확인')."""
     try:
-        urllib.request.urlopen(url.rstrip("/") + "/api/tags", timeout=1.5).close()
+        urllib.request.urlopen(ollama.http_base(url) + "/api/tags", timeout=1.5).close()
         return True
     except (OSError, ValueError):
         return False
@@ -92,12 +105,32 @@ class Api:
                  clock: Callable[[], float] = time.monotonic, max_tool_calls: int = MAX_TOOL_CALLS,
                  open_file: Callable[[Path], None] = _open_in_browser,
                  open_store: Callable[[Path, ConfirmFn], FolderStore] = open_mcp_store,
-                 files_problem: Callable[[], str] = mcp_store_problem):
+                 files_problem: Callable[[], str] = mcp_store_problem,
+                 pick_dir: PickDirFn | None = None,
+                 gpu_probe: Callable[[], tuple[str, str]] = gpu.probe_gpu,
+                 gpu_ready: Callable[[], bool] = lambda: gpu.is_ready(gpu.libs_dir()),
+                 ollama_exe: Callable[[], Path | None] = ollama.find_exe,
+                 ollama_has_model: Callable[[str, str, bool], bool] | None = None):
         # open_store: 강의 폴더에 닿는 길 — filesystem MCP 서버를 띄워 연다(시험에서는 Node 없이 도는 판을 끼운다).
         # files_problem: 그 서버를 띄울 수 없는 이유(없으면 빈 글) — 시작 전에 물어본다.
+        # root: 저장 위치의 처음 값(문서\LectureNoteAgent). 사용자가 바꾸면 설정의 save_root 가 이긴다.
         self._settings_file = settings_file or settings_path()
-        self._root = root or data_root()
+        self._default_root = root or data_root()
+        self._writable: dict[str, bool] = {}  # 저장 위치 → 쓸 수 있는가(한 번 재 본 값)
         self._pick = pick
+        self._pick_dir = pick_dir
+        self._gpu_probe = gpu_probe
+        self._gpu_ready = gpu_ready
+        self._ollama_exe = ollama_exe
+        self._ollama_has_model = ollama_has_model or (
+            lambda url, model, running: ollama.has_model(url, model, running, self._environ))
+        # 설정 화면의 [받기] 두 가지 — 작업 스레드가 진행을 여기에 적고 화면이 1초마다 읽어 간다
+        self._gpu_fetch: dict[str, Any] = {"state": "idle", "got": 0, "total": gpu.DOWNLOAD_SIZE, "t0": 0.0, "error": ""}
+        self._gpu_stop = threading.Event()
+        self._pull: dict[str, Any] = {"state": "idle", "got": 0, "total": 0, "t0": 0.0, "error": ""}
+        self._pull_stop = threading.Event()
+        self._ollama_cache: tuple[float, str, dict[str, Any]] | None = None
+        self._durations: dict[tuple[str, float], float] = {}  # (녹음 경로, 고친 시각) → 길이(초)
         self._environ = os.environ if environ is None else environ
         self._probe = probe_ollama
         self._has_local_whisper = has_local_whisper
@@ -133,17 +166,250 @@ class Api:
         s = self._settings()
         return {
             "keys": self._key_state(),
-            "stt": s.stt,
+            "stt": self._stt_choice(s),
             "models": [{"id": m, "label": MODEL_LABELS[m], "tier": MODELS[m]["tier"]} for m in MODELS],
             "default_model": s.model,
             "root": str(self._root),
+            "save": self._save_info(),
+            "gpu": self.gpu_status(),
             "ollama_url": s.ollama_url,
+            "ollama_model": s.ollama_model,
             "settings_file": str(self._settings_file),
         }
 
-    def ollama_status(self) -> dict[str, Any]:
-        url = self._settings().ollama_url
-        return {"url": url, "ok": bool(self._probe(url))}
+    def _stt_choice(self, s: Settings) -> str:
+        """화면의 받아쓰기 고르기 값. 아직 안 골랐으면(local) GPU 를 쓸 수 있을 때 gpu, 아니면 cpu.
+        GPU 를 골라 뒀어도 지금 쓸 수 없으면(라이브러리를 지움 등) cpu 로 보인다."""
+        if s.stt == "groq":
+            return "groq"
+        gpu_ok = self.gpu_status()["state"] == "ready"
+        if s.stt == "cpu" or not gpu_ok:
+            return "cpu"
+        return "gpu"
+
+    def set_stt(self, choice: str) -> dict[str, Any]:
+        """받아쓰기 고르기 — 고른 값은 다음 실행에도 그대로(라이브러리를 다 받아도 바꾸지 않음)."""
+        if choice not in ("gpu", "cpu", "groq"):
+            return {"ok": False, "error": "고를 수 없는 받아쓰기 방식이에요."}
+        return self._save_setting(stt=choice)
+
+    # ── 저장 위치 ───────────────────────────────────────────────
+    @property
+    def _root(self) -> Path:
+        """강의 폴더들을 만드는 곳 — 사용자가 고른 저장 위치, 없으면 문서\\LectureNoteAgent."""
+        saved = load_settings(self._settings_file).save_root
+        return Path(saved) if saved else self._default_root
+
+    def _save_info(self) -> dict[str, Any]:
+        root = self._root
+        return {"path": str(root), "display": _display_path(root), "is_default": root == self._default_root,
+                "writable": self._is_writable(root)}
+
+    def _is_writable(self, root: Path) -> bool:
+        """실제로 폴더를 하나 만들었다 지워 본다(Windows 는 권한을 읽기 전용 표시로만 알 수 없어서).
+        처음 값(문서\\LectureNoteAgent)은 없으면 만든다. 결과는 위치마다 한 번만 잰다.
+        tempfile.mkdtemp 는 쓰지 않는다 — Windows 에서 권한 오류가 나도 os.access 가 '쓸 수 있음'이라 답하면
+        이름을 바꿔 가며 만 번까지 다시 시도해 화면이 멈춘다(C:\\Program Files 아래에서 실제로 겪음)."""
+        key = str(root)
+        if key not in self._writable:
+            try:
+                if root == self._default_root:
+                    root.mkdir(parents=True, exist_ok=True)
+                probe = root / f".write-check-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+                probe.mkdir()
+                probe.rmdir()
+                self._writable[key] = True
+            except OSError:
+                self._writable[key] = False
+        return self._writable[key]
+
+    def pick_folder(self) -> dict[str, Any]:
+        """[바꾸기] — 윈도우 폴더 고르기 창. 고른 폴더 안에 강의 이름 폴더가 만들어진다."""
+        if self._pick_dir is None:
+            return {"ok": False, "error": "폴더 고르기 창을 열 수 없어요."}
+        chosen = self._pick_dir(str(self._root))
+        if not chosen:
+            return {"ok": False, "cancelled": True, "save": self._save_info()}
+        path = Path(chosen)
+        self._writable.pop(str(path), None)  # 고를 때마다 다시 잰다(그 사이 권한이 바뀌었을 수 있음)
+        reply = self._save_setting(save_root="" if path == self._default_root else str(path))
+        return {**reply, "save": self._save_info()}
+
+    def reset_folder(self) -> dict[str, Any]:
+        """[기본값] — 문서\\LectureNoteAgent 로 되돌린다."""
+        reply = self._save_setting(save_root="")
+        return {**reply, "save": self._save_info()}
+
+    def _target(self, title: str, audio: Path | None) -> tuple[Path, bool]:
+        """강의 이름으로 만들 폴더. 같은 이름 폴더가 있으면 덮어쓰지 않고 '이름 (2)' 처럼 번호를 붙인다.
+        단 녹음 없이 이름만 적은 경우는 그 폴더의 전사.txt 로 다시 만드는 것이므로 같은 폴더를 쓴다."""
+        name = safe_folder_name(title)
+        base = self._root / name
+        if not base.exists() or (audio is None and (base / TRANSCRIPT_FILE).is_file()):
+            return base, False
+        n = 2
+        while (self._root / f"{name} ({n})").exists():
+            n += 1
+        return self._root / f"{name} ({n})", True
+
+    # ── 끌어다 놓기 ─────────────────────────────────────────────
+    def drop_files(self, paths: list[str]) -> dict[str, Any]:
+        """창에 놓은 파일을 녹음·PDF 로 가른다. 각 종류의 첫 파일만 넣고, 나머지·맞지 않는 파일은 알림으로 알린다.
+        (끌고 있는 동안에는 파일 이름을 읽을 수 없어, 가르는 일은 놓은 뒤 여기서 한다.)"""
+        files = [Path(str(p)) for p in (paths or []) if str(p).strip()]
+        audios = [p for p in files if p.suffix.lower() in AUDIO_EXTS and p.is_file()]
+        pdfs = [p for p in files if p.suffix.lower() == ".pdf" and p.is_file()]
+        others = [p for p in files if p not in audios and p not in pdfs]
+        out: dict[str, Any] = {"audio": None, "pdf": None, "notices": []}
+        if others:
+            more = f" 외 {len(others) - 1}개" if len(others) > 1 else ""
+            # name: 알림 첫 줄에서 굵게 보일 파일 이름
+            out["notices"].append({"kind": "error", "title": f"{others[0].name}{more} 는 넣을 수 없어요",
+                                   "name": others[0].name, "detail": "녹음(m4a · mp3 · wav)과 PDF만 받아요. 넣은 파일은 그대로예요."})
+        for kind, found, what in (("audio", audios, "녹음 파일은"), ("pdf", pdfs, "강의 PDF는")):
+            if not found:
+                continue
+            info = self._file_info(kind, found[0])
+            if info["ok"]:
+                out[kind] = info
+                if kind == "pdf":
+                    self._pdf = found[0]
+            else:
+                out["notices"].append({"kind": "error", "title": f"{found[0].name} 는 넣을 수 없어요",
+                                       "name": found[0].name, "detail": info.get("error", "")})
+            if len(found) > 1:
+                rest = ", ".join(p.name for p in found[1:])
+                out["notices"].append({"kind": "info", "title": f"{what} 하나만 넣어요 — {found[0].name} 만 넣었어요",
+                                       "name": found[0].name, "detail": f"같이 놓은 {rest}는 넣지 않았어요. 바꾸려면 [바꾸기]를 눌러요."})
+        return out
+
+    # ── 받아쓰기 GPU 가속 ───────────────────────────────────────
+    def gpu_status(self) -> dict[str, Any]:
+        """받아쓰기 고르기 카드와 설정의 GPU 가속 칸이 쓰는 상태."""
+        name, _why = self._gpu_probe()
+        f = self._gpu_fetch
+        base = {"name": name, "got": 0, "total": gpu.DOWNLOAD_SIZE, "pct": 0, "eta_s": None, "error": "",
+                "size_text": f"약 {gpu.DOWNLOAD_SIZE / 2**30:.1f} GB"}
+        if not name:
+            return {**base, "state": "unsupported" if not gpu._WINDOWS else "none"}
+        if f["state"] == "downloading":
+            return {**base, "state": "downloading", **_rate(f["got"], f["total"], f["t0"], self._clock())}
+        if self._gpu_ready():
+            return {**base, "state": "ready", "size_text": f"{gpu.installed_size() / 2**30:.1f} GB"}
+        if f["state"] == "failed":
+            return {**base, "state": "failed", "error": f["error"]}
+        return {**base, "state": "missing"}
+
+    def gpu_download(self) -> dict[str, Any]:
+        """[라이브러리 받기] — 작업 스레드에서 받는다. 받는 동안에도 CPU 받아쓰기는 할 수 있다."""
+        with self._lock:
+            if self._gpu_fetch["state"] == "downloading":
+                return {"ok": True}
+            self._gpu_fetch.update(state="downloading", got=0, t0=self._clock(), error="")
+            self._gpu_stop.clear()
+
+        def work() -> None:
+            def on_bytes(got: int, total: int) -> None:
+                self._gpu_fetch.update(got=got, total=total)
+            try:
+                gpu.ensure_libs(lambda text: None, self._gpu_stop.is_set, on_bytes=on_bytes)
+                self._gpu_fetch.update(state="idle")
+            except gpu.Cancelled:
+                self._gpu_fetch.update(state="idle")
+            except (OSError, gpu.GpuLibError) as e:
+                self._gpu_fetch.update(state="failed", error=str(e))
+        threading.Thread(target=work, daemon=True).start()
+        return {"ok": True}
+
+    def gpu_cancel(self) -> dict[str, Any]:
+        self._gpu_stop.set()
+        return {"ok": True}
+
+    def gpu_remove(self) -> dict[str, Any]:
+        """[지우기] — 받아 둔 라이브러리를 지운다(다시 받을 수 있음)."""
+        try:
+            gpu.remove_libs()
+        except (OSError, gpu.GpuLibError) as e:
+            return {"ok": False, "error": str(e), "gpu": self.gpu_status()}
+        return {"ok": True, "gpu": self.gpu_status()}
+
+    # ── 로컬 모델(Ollama) ───────────────────────────────────────
+    def ollama_status(self, fresh: bool = True) -> dict[str, Any]:
+        """깔렸나 · 켜졌나 · 모델 있나 세 줄과 모델 받기 진행. fresh=False 면 3초 안에 잰 값을 다시 쓴다."""
+        s = self._settings()
+        now = self._clock()
+        cached = self._ollama_cache
+        if fresh or not cached or cached[1] != s.ollama_url or now - cached[0] > OLLAMA_CACHE_SEC:
+            exe = self._ollama_exe()
+            running = bool(self._probe(s.ollama_url))
+            version = ollama.server_version(s.ollama_url) if running else (ollama.exe_version(exe) if exe else "")
+            has = self._ollama_has_model(s.ollama_url, s.ollama_model, running)
+            base = {"installed": exe is not None or running, "version": version, "running": running, "has_model": has}
+            self._ollama_cache = (now, s.ollama_url, base)
+        else:
+            base = cached[2]
+        p = self._pull
+        pull = {"state": p["state"], "error": p["error"], **_rate(p["got"], p["total"], p["t0"], now)}
+        size = ollama.MODEL_SIZES.get(s.ollama_model)
+        try:
+            free = shutil.disk_usage(_existing_parent(ollama.models_dir(self._environ))).free
+            free_text = f"{free / 1e9:.0f} GB"  # 화면이 '남은 공간 …' 으로 붙인다
+        except OSError:
+            free_text = ""
+        return {"url": s.ollama_url, "is_default_url": s.ollama_url == ollama.DEFAULT_URL, **base,
+                "ok": base["running"], "model": s.ollama_model, "pull": pull,
+                "model_size_text": f"약 {size / 1e9:.1f} GB" if size else "", "free_text": free_text,
+                # ready: 세 줄이 모두 끝남(카드 머리 '준비됐어요'). usable: 꺼져 있기만 하면 시작할 때 앱이 켜므로 만들 수 있음
+                "ready": base["installed"] and base["running"] and base["has_model"],
+                "usable": base["installed"] and base["has_model"]}
+
+    def ollama_open_download(self) -> dict[str, Any]:
+        """[Ollama 받는 곳 열기] — 앱이 대신 깔지 않고 받는 곳을 브라우저로 연다."""
+        webbrowser.open(ollama.DOWNLOAD_PAGE)
+        return {"ok": True}
+
+    def ollama_start(self) -> dict[str, Any]:
+        """[켜기] — 이 PC 의 Ollama 를 켠다(몇 초 걸림)."""
+        try:
+            ollama.start(self._settings().ollama_url, self._ollama_exe(), self._environ)
+        except (OSError, ollama.OllamaError) as e:
+            return {"ok": False, "error": str(e), "status": self.ollama_status()}
+        return {"ok": True, "status": self.ollama_status()}
+
+    def ollama_pull(self) -> dict[str, Any]:
+        """[모델 받기]·[다시 받기] — 작업 스레드에서 받는다. 받다 멈춘 것은 Ollama 가 이어 받는다."""
+        s = self._settings()
+        with self._lock:
+            if self._pull["state"] == "pulling":
+                return {"ok": True}
+            self._pull.update(state="pulling", got=0, total=0, t0=self._clock(), error="")
+            self._pull_stop.clear()
+
+        def work() -> None:
+            try:
+                ollama.pull(s.ollama_url, s.ollama_model, lambda got, total: self._pull.update(got=got, total=total),
+                            self._pull_stop.is_set)
+                self._pull.update(state="done")
+            except ollama.Cancelled:
+                self._pull.update(state="idle")
+            except (OSError, ValueError, ollama.OllamaError) as e:
+                self._pull.update(state="failed", error=str(e))
+            self._ollama_cache = None
+        threading.Thread(target=work, daemon=True).start()
+        return {"ok": True}
+
+    def ollama_pull_cancel(self) -> dict[str, Any]:
+        self._pull_stop.set()
+        return {"ok": True}
+
+    def save_ollama_url(self, url: str) -> dict[str, Any]:
+        """고급 — Ollama 주소. 빈 값이면 기본 주소로."""
+        url = (url or "").strip() or ollama.DEFAULT_URL
+        if not re.match(r"^https?://[^\s/]+(:\d+)?/?$", url):
+            return {"ok": False, "error": "주소 모양이 맞지 않아요(예: http://localhost:11434)."}
+        reply = self._save_setting(ollama_url=url.rstrip("/"))
+        self._ollama_cache = None
+        return {**reply, "status": self.ollama_status()}
 
     # ── 넣기: 파일 고르기와 입력 검사 ───────────────────────────
     def pick_file(self, kind: str) -> dict[str, Any]:
@@ -160,33 +426,84 @@ class Api:
         """[노트 만들기]를 눌러도 되는지. 안 되면 사용자가 고칠 수 있는 말로 이유를 돌려준다."""
         req = _request(params)
         s = self._settings()
-        problems: list[str] = []
-        folder = self._folder(req["title"]) if req["title"] else None
+        # (문제 글, [노트 만들기] 왼쪽에 보일 짧은 이유, 설정 서랍에서 열 칸)
+        problems: list[tuple[str, str, str | None]] = []
+        audio, pdf, model = req["audio"], req["pdf"], req["model"]
+        folder, renamed = self._target(req["title"], audio) if req["title"] else (None, False)
         has_transcript = bool(folder and (folder / TRANSCRIPT_FILE).is_file())
         if not req["title"]:
-            problems.append("강의 이름을 적어 주세요.")
-        audio, pdf = req["audio"], req["pdf"]
+            problems.append(("강의 이름을 적어 주세요.", "", None))
         if audio is not None and (not audio.is_file() or audio.suffix.lower() not in AUDIO_EXTS):
-            problems.append("녹음 파일을 다시 골라 주세요(찾을 수 없거나 녹음 형식이 아니에요).")
-        elif audio is None and req["title"] and not has_transcript:
-            problems.append(f"녹음 파일을 고르세요(강의 폴더에 {TRANSCRIPT_FILE}이 없어요).")
+            problems.append(("녹음 파일을 다시 골라 주세요(찾을 수 없거나 녹음 형식이 아니에요).", "", None))
+        elif audio is None and not has_transcript:
+            problems.append((f"녹음 파일을 고르세요(강의 폴더에 {TRANSCRIPT_FILE}이 없어요).",
+                             "녹음 파일을 넣으면 만들 수 있어요", None))
+        writable = self._is_writable(self._root)
+        if not writable:
+            problems.append(("이 위치에는 쓸 수 없어요 — 다른 폴더를 골라요.", "저장 위치를 고치면 만들 수 있어요", None))
         if pdf is not None and (not pdf.is_file() or pdf.suffix.lower() != ".pdf"):
-            problems.append("강의 PDF를 다시 골라 주세요.")
-        model = req["model"]
+            problems.append(("강의 PDF를 다시 골라 주세요.", "", None))
+        oll = None
         if not model:
-            problems.append("노트 만들 모델을 고르세요.")
+            problems.append(("노트 만들 모델을 고르세요.", "", None))
         elif MODELS[model]["key"] and not getattr(s, MODELS[model]["key"]):
-            problems.append(f"{MODEL_LABELS[model]} API 키가 없어요. 설정에서 넣어 주세요.")
+            problems.append((f"{MODEL_LABELS[model]} API 키가 없어요. 설정에서 넣어 주세요.",
+                             f"{MODEL_LABELS[model]} API 키가 없어요 · 설정에서 키 넣기", f"key-{model}"))
+        elif model == "ollama":
+            st = self.ollama_status(fresh=False)
+            oll = {"ready": st["usable"], "has_model": st["has_model"]}
+            if not st["usable"]:
+                problems.append(("Ollama 모델이 아직 없어요. 설정에서 받아 주세요.",
+                                 "Ollama 모델을 받으면 만들 수 있어요 · 설정에서 받기", "ollama"))
+        stt_mode = req["stt"]
         if audio is not None and not has_transcript:  # 받아쓰기를 실제로 할 때만 본다
-            if req["stt"] == "groq" and not s.groq_api_key and model != "groq":
-                problems.append("인터넷 받아쓰기(Groq)에는 Groq API 키가 필요해요.")
-            if req["stt"] == "local" and not self._has_local_whisper():
-                problems.append("이 PC에는 받아쓰기 프로그램(faster-whisper)이 없어요. '인터넷으로 (Groq)'를 고르세요.")
-        existing = []  # 이 강의 폴더에 이미 노트가 있는 모델
+            if stt_mode == "groq" and not s.groq_api_key and model != "groq":
+                problems.append(("인터넷 받아쓰기(Groq)에는 Groq API 키가 필요해요.",
+                                 "인터넷 받아쓰기에는 Groq API 키가 필요해요 · 설정에서 키 넣기", "key-groq"))
+            if stt_mode != "groq" and not self._has_local_whisper():
+                problems.append(("이 PC에는 받아쓰기 프로그램(faster-whisper)이 없어요. '인터넷으로 (Groq)'를 고르세요.", "", None))
+            if stt_mode == "gpu" and self.gpu_status()["state"] != "ready":
+                problems.append(("받아쓰기 GPU 가속 라이브러리가 없어요. CPU를 고르거나 설정에서 받아 주세요.", "", "gpu"))
+        existing = []  # 이 강의 폴더에 이미 노트가 있는 모델(같은 폴더를 다시 쓸 때만 생김)
         if folder and folder.is_dir():
             existing = [m for m in MODELS if (folder / f"노트_{m}.md").is_file()]
-        return {"ok": not problems, "problems": problems, "folder": str(folder or self._root),
+        target = None
+        if folder is not None:
+            target = {"display": _display_path(folder), "name": folder.name, "renamed": renamed,
+                      "error": "" if writable else "이 위치에는 쓸 수 없어요 — 다른 폴더를 골라요"}
+        reason = None
+        if problems:  # 짧은 이유가 있는 것을 먼저(아무것도 안 넣었으면 '녹음 파일을 넣으면 만들 수 있어요')
+            text, short, link = next((p for p in problems if p[1]), problems[0])
+            reason = {"text": short or text, "link": link}
+        return {"ok": not problems, "problems": [p[0] for p in problems], "folder": str(folder or self._root),
+                "target": target, "reason": reason, "ollama": oll,
+                "summary": "" if problems else self._summary(model, stt_mode, audio, has_transcript),
                 "has_transcript": has_transcript, "existing": existing, "has_note": model in existing}
+
+    def _summary(self, model: str, stt_mode: str, audio: Path | None, has_transcript: bool) -> str:
+        """[노트 만들기] 왼쪽 글: 고른 모델 1개 · 받아쓰기 GPU · 예상 6~10분 (예상은 녹음 길이와 실측 속도로 어림)."""
+        mode = "groq" if stt_mode == "groq" else ("gpu" if stt_mode in ("gpu", "local") and
+                                                   self.gpu_status()["state"] == "ready" else "cpu")
+        parts = ["고른 모델 1개", f"받아쓰기 {STT_LABEL[mode]}" if not has_transcript
+                 else f"{TRANSCRIPT_FILE} 있음 — 받아쓰기 건너뜀"]
+        minutes = 0.0
+        if audio is not None and not has_transcript:
+            minutes = self._duration_cached(audio) / 60 * STT_MIN_PER_MIN[mode]
+        if audio is None or minutes or has_transcript:
+            total = minutes + NOTE_MIN.get(model, 4.0)
+            parts.append(f"예상 {max(1, math.floor(total * 0.8))}~{math.ceil(total * 1.3)}분")
+        return " · ".join(parts)
+
+    def _duration_cached(self, audio: Path) -> float:
+        """입력이 바뀔 때마다 녹음을 다시 열지 않게 파일마다 한 번만 잰다."""
+        cache = self._durations
+        key = (str(audio), audio.stat().st_mtime if audio.is_file() else 0)
+        if key not in cache:
+            try:
+                cache[key] = float(self._audio_duration(audio) or 0)
+            except (stt.SttError, OSError):
+                cache[key] = 0.0
+        return cache[key]
 
     # ── 진행: 시작·알림 받기·중지·덮어쓰기 답 ───────────────────
     def start(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -204,14 +521,17 @@ class Api:
             req = _request(params)
             s = replace(self._settings(), stt=req["stt"])
             if req["model"] == "ollama" and not self._probe(s.ollama_url):
-                return self._not_started({"ok": False, "error": f"Ollama가 켜져 있지 않아요({s.ollama_url}). "
-                                                                "Ollama를 켜고 다시 눌러 주세요."})
+                try:  # 모델은 있는데 꺼져 있으면 앱이 켠다(설정의 [켜기]와 같음)
+                    ollama.start(s.ollama_url, self._ollama_exe(), self._environ)
+                except (OSError, ollama.OllamaError):
+                    return self._not_started({"ok": False, "error": f"Ollama가 켜져 있지 않아요({s.ollama_url}). "
+                                                                    "Ollama를 켜고 다시 눌러 주세요."})
             if problem := self._files_problem():  # 파일 도구(MCP 서버)를 띄울 Node.js·서버가 있는가
                 return self._not_started({"ok": False, "error": problem})
         except Exception:
             self._not_started({})
             raise
-        folder = self._folder(req["title"])
+        folder, _renamed = self._target(req["title"], req["audio"])
         with self._lock:
             self._events = []
             self._cancel.clear()
@@ -222,7 +542,8 @@ class Api:
             self._pdf = req["pdf"]
         self._thread = threading.Thread(target=self._work, args=(req, s, folder), daemon=True)
         self._thread.start()
-        return {"ok": True, "folder": str(folder)}
+        # name: 실제로 만든 강의 폴더 이름(같은 이름이 있으면 '이름 (2)') — 끝난 뒤 노트·문제 화면은 이 이름으로 연다
+        return {"ok": True, "folder": str(folder), "name": folder.name, "display": _display_path(folder)}
 
     def _not_started(self, reply: dict[str, Any]) -> dict[str, Any]:
         """start() 가 검사에서 막혔을 때 '실행 중' 표시를 되돌린다."""
@@ -269,7 +590,8 @@ class Api:
         will_transcribe = req["audio"] is not None and not (folder / TRANSCRIPT_FILE).is_file()
         with self._lock:
             self._job = {"model": model, "label": label,
-                         "transcribe": will_transcribe, "stt": 0.0, "stt_device": "", "split": False,
+                         "transcribe": will_transcribe, "stt": 0.0, "stt_device": "",
+                         "stt_line": _groq_line() if will_transcribe and s.stt == "groq" else None, "split": False,
                          "sections": [0, 0], "merged": False, "saved": False, "obj": None}
             self._kept = []
         t0 = self._clock()
@@ -350,11 +672,12 @@ class Api:
             if self._job:
                 self._job["stt"] = max(0.0, min(1.0, float(frac)))
 
-    def _on_stt_device(self, text: str) -> None:
-        """받아쓰기가 GPU 인지 CPU 인지(또는 GPU 라이브러리를 받는 중인지) — 진행 화면의 '진행' 줄 뒤에 붙는다."""
+    def _on_stt_device(self, dev: stt.Device) -> None:
+        """받아쓰기가 GPU 인지 CPU 인지(또는 GPU 라이브러리를 받는 중인지) — 진행 화면 제목 아래 한 줄이 된다."""
         with self._lock:
             if self._job:
-                self._job["stt_device"] = str(text)
+                self._job["stt_device"] = str(dev)
+                self._job["stt_line"] = _device_line(dev)
 
     def _confirm_overwrite(self, rel: str) -> bool:
         """작업 스레드에서 불린다. 화면이 answer_overwrite 로 답할 때까지(또는 중지까지) 기다린다."""
@@ -394,7 +717,7 @@ class Api:
         ]
         return {"model": j["model"], "label": j["label"], "frac": round(frac, 3), "plan": plan,
                 "stt": round(j["stt"], 3) if j["transcribe"] and not j["split"] else None,
-                "stt_device": j["stt_device"]}
+                "stt_device": j["stt_device"], "stt_line": j.get("stt_line")}
 
     # ── 노트·문제 보기 ──────────────────────────────────────────
     def results(self, title: str, model: str) -> dict[str, Any]:
@@ -414,7 +737,7 @@ class Api:
             # 쪽 그림·채점은 지금 화면에 올린 노트·문제 기준(그 사이 다른 PDF 를 고르거나 파일이 바뀌어도)
             self._view_pdf = self._pdf if pdf and pdf["ok"] else None
             self._shown = (folder, model, questions)
-        return {"ok": True, "title": title, "folder": str(folder), "model": model, "label": MODEL_LABELS[model],
+        return {"ok": True, "title": title, "folder": str(folder), "display": _display_path(folder), "model": model, "label": MODEL_LABELS[model],
                 "tier": MODELS[model]["tier"], "note": note, "note_file": note_path.name,
                 "questions": questions, "questions_file": q_path.name if q_path.is_file() else "",
                 "questions_error": q_error, "stats": note_stats(note), "pdf": pdf,
@@ -518,12 +841,20 @@ class Api:
         if len(key) < 8 or any(c.isspace() for c in key):
             return {"ok": False, "error": "키 모양이 맞지 않아요. 복사한 키를 그대로 붙여 넣어 주세요."}
         try:
-            save_settings(replace(load_settings(self._settings_file), **{field: key}), self._settings_file)
+            update_settings(self._settings_file, **{field: key})
         except OSError as e:
             return {"ok": False, "error": f"설정 파일에 쓰지 못했어요: {e.strerror or e}"}
         return {"ok": True, "keys": self._key_state()}
 
     # ── 도우미 ──────────────────────────────────────────────────
+    def _save_setting(self, **changes: str) -> dict[str, Any]:
+        """키가 아닌 설정 하나를 저장한다(키 저장과 같은 파일)."""
+        try:
+            update_settings(self._settings_file, **changes)
+        except OSError as e:
+            return {"ok": False, "error": f"설정 파일에 쓰지 못했어요: {e.strerror or e}"}
+        return {"ok": True}
+
     def _settings(self) -> Settings:
         return with_env_keys(load_settings(self._settings_file), self._environ)
 
@@ -687,9 +1018,53 @@ def _request(params: dict[str, Any]) -> dict[str, Any]:
         "title": str(p.get("title") or "").strip(),
         "audio": Path(audio) if audio else None,
         "pdf": Path(pdf) if pdf else None,
-        "stt": p.get("stt") if p.get("stt") in ("local", "groq") else "local",
+        "stt": p.get("stt") if p.get("stt") in STT_CHOICES else "local",
         "model": p.get("model") if p.get("model") in MODELS else "",
     }
+
+
+_CPU_WHY = {"nolib": ("가속 라이브러리가 없어 느려요", "설정에서 받기"), "nogpu": ("이 PC에는 GPU가 없어 느려요", None)}
+
+
+def _device_line(dev: stt.Device) -> dict[str, Any]:
+    """진행 화면 제목 아래 한 줄: 받아쓰기가 무엇으로 도는지. strong 은 굵게, link 는 설정 서랍 GPU 칸을 여는 글."""
+    if dev.kind == "gpu":
+        name = f" · {dev.name}" if dev.name else ""
+        return {"text": f"받아쓰기: GPU 사용{name}", "strong": "GPU", "link": None, "short": "whisper · GPU",
+                "device": f"GPU ({dev.name})" if dev.name else "GPU"}
+    if dev.kind == "download":
+        return {"text": f"받아쓰기: {dev.text}", "strong": "", "link": None, "short": "whisper · GPU", "device": dev.text}
+    why, link = _CPU_WHY.get(dev.reason, ("", None))
+    return {"text": "받아쓰기: CPU 사용" + (f" · {why}" if why else ""), "strong": "CPU", "link": link,
+            "short": "whisper · CPU", "device": "CPU"}
+
+
+def _groq_line() -> dict[str, Any]:
+    return {"text": "받아쓰기: 인터넷 (Groq)", "strong": "인터넷", "link": None, "short": "groq · 인터넷",
+            "device": "인터넷 (Groq)"}
+
+
+def _display_path(path: Path) -> str:
+    """문서 폴더 아래면 '문서\\…' 꼴로, 아니면 전체 경로."""
+    try:
+        rel = path.relative_to(documents_dir())
+    except ValueError:
+        return str(path)
+    return os.sep.join(["문서", *rel.parts])
+
+
+def _rate(got: int, total: int, t0: float, now: float) -> dict[str, Any]:
+    """받는 중 막대용: 받은 양·전체·%·남은 초(속도로 어림, 모르면 None)."""
+    pct = min(100, round(got * 100 / total)) if total else 0
+    elapsed = now - t0
+    eta = round((total - got) * elapsed / got) if got and total and elapsed > 1 else None
+    return {"got": got, "total": total, "pct": pct, "eta_s": eta}
+
+
+def _existing_parent(path: Path) -> Path:
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path
 
 
 def _fmt_size(n: int) -> str:

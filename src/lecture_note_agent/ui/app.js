@@ -13,38 +13,53 @@ const MODEL_NOTE = {
 };
 const NEEDS_KEY = {claude: 'claude', groq: 'groq', ollama: null};
 
+// 받아쓰기 카드의 이름과 2시간 녹음 기준 걸리는 시간(실측)
+const STT_NAME = {gpu: '내 PC — GPU로 (Whisper)', cpu: '내 PC — CPU로 (Whisper)', groq: '인터넷으로 (Groq)'};
+const STT_TIME = {gpu: '2시간 녹음 약 2분', cpu: '2시간 녹음 약 30분', groq: '2시간 녹음 약 4분'};
+// 빈 파일 칸과 끌어 오는 중의 안내 글
+const EMPTY_TEXT = {
+  audio: ['녹음 파일을 여기로 끌어다 놓으세요', 'm4a · mp3 · wav · 이미 있는 파일 (앱에서 녹음하지 않아요)'],
+  pdf: ['강의 PDF를 여기로 끌어다 놓으세요', '없어도 만들 수 있어요 · 쪽수 표시만 빠져요'],
+};
+const DRAG_TEXT = ['여기에 놓으세요', '녹음(m4a · mp3 · wav)이면 ①로, PDF면 ②로 들어가요'];
+
 let api = null;
-// ① 넣기 상태
-const S = {audio: null, pdf: null, titleTouched: false, stt: 'local', model: '', meta: [], keys: {}, check: null, root: ''};
+// ① 넣기 상태 — save: 저장 위치 · gpu: gpu_status() · oll: ollama_status()
+const S = {audio: null, pdf: null, titleTouched: false, stt: 'cpu', model: '', meta: [], keys: {}, check: null, root: '',
+           save: null, gpu: null, oll: null, ollModel: 'qwen3:8b', ollKey: ''};
 // 화면 상태
 // fromRun: 지금 보는 노트가 방금 돌린 진행에서 왔는가(넣기에서 예전 노트를 열면 ② 진행에 ✓를 붙이지 않는다)
-const UI = {screen: 'input', running: false, hasRun: false, hasResult: false, fromRun: false};
-const DESIGN = {w: 1200, h: 675}; // 화면 시안의 창 크기
+// drag: 파일을 창 위로 끌어 오는 중
+const UI = {screen: 'input', running: false, hasRun: false, hasResult: false, fromRun: false, drag: false};
+// 화면 시안의 앱 창 1280×688 에서 제목줄 32 를 뺀 안쪽 크기(창 제목줄은 Windows 가 그려 앱 높이에 들지 않는다)
+const DESIGN = {w: 1200, h: 656};
 
 window.addEventListener('pywebviewready', init);
 window.addEventListener('resize', fitScale);
 fitScale();
 
-// 큰 창에서는 화면 전체를 키운다(배율 100%인 2560×1440 모니터에서도 글자가 작지 않게).
-// 시안 크기(1200×675)를 기준으로 창이 큰 만큼 1~1.75배. 키운 뒤 남는 폭은 노트·PDF 칸이 나눠 쓴다.
+// 창 높이가 시안보다 크면 화면 전체를 그 비율(1~1.5배)로 키워 어느 화면에서도 칸 비율이 같게 한다.
+// 폭이 유난히 좁은 창에서는 옆으로 넘치지 않게 폭 비율도 넘지 않는다.
 function fitScale() {
-  const z = Math.max(1, Math.min(1.75, innerWidth / DESIGN.w, innerHeight / DESIGN.h));
+  const z = Math.max(1, Math.min(1.5, innerHeight / DESIGN.h, innerWidth / DESIGN.w));
   const win = document.getElementById('app');
   if (!win) return;
   win.style.zoom = z;
   win.style.width = `${innerWidth / z}px`;
   win.style.height = `${innerHeight / z}px`;
+  fitPath($('#save-path'));
 }
 
 async function init() {
   api = window.pywebview.api;
   const st = await api.state();
   S.keys = st.keys; S.stt = st.stt; S.meta = st.models; S.root = st.root;
+  S.save = st.save || null; S.gpu = st.gpu || null; S.ollModel = st.ollama_model || S.ollModel;
   if (hasKey(st.default_model)) S.model = st.default_model;
-  $('#ollama-url').textContent = st.ollama_url;
   $('#settings-file').textContent = st.settings_file;
   bind();
-  renderModels(); renderStt(); refresh();
+  renderFile('audio'); renderFile('pdf'); renderSave(); renderModels(); renderStt(); renderGpuCard(); refresh();
+  if (S.gpu && S.gpu.state === 'downloading') gpuPoll();
 }
 
 const label = id => (S.meta.find(m => m.id === id) || {label: id}).label;
@@ -60,8 +75,34 @@ function bind() {
   $('#audio-clear').onclick = () => { S.audio = null; renderFile('audio'); refresh(); };
   $('#pdf-clear').onclick = () => { S.pdf = null; renderFile('pdf'); refresh(); };
   $('#title').addEventListener('input', () => { S.titleTouched = true; refresh(); });
-  $$('#stt-seg button').forEach(b => b.onclick = () => { S.stt = b.dataset.stt; renderStt(); refresh(); });
-  $('#open-settings').onclick = openDrawer;
+  $('#save-change').onclick = pickFolder;
+  $('#save-reset').onclick = resetFolder;
+  $('#stt-list').addEventListener('click', onSttClick);
+  $('#stt-list').addEventListener('keydown', e => {
+    const c = e.target.closest('.ar');
+    if (c && e.target === c && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onSttClick(e); }
+  });
+  // '설정에서 …' 링크(모델 카드·받아쓰기 카드·[노트 만들기] 줄·진행 한 줄)는 설정 서랍의 그 카드를 연다
+  document.addEventListener('click', e => {
+    const l = e.target.closest('[data-link]');
+    if (l) { e.preventDefault(); openDrawer(l.dataset.link); }
+  });
+  $('#drawer').addEventListener('click', e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    if (b.dataset.act.startsWith('oll-')) ollAction(b.dataset.act, b);
+    else if (b.dataset.act.startsWith('gpu-')) gpuAction(b.dataset.act);
+  });
+  $('#oll-adv .adv-h').onclick = () => {
+    const adv = $('#oll-adv'), open = !adv.classList.contains('open');
+    adv.classList.toggle('open', open);
+    $('#oll-adv .adv-h').setAttribute('aria-expanded', open);
+    $('#oll-adv .adv-h i').textContent = open ? '▾' : '▸';
+  };
+  $('#oll-url').addEventListener('change', () => saveOllamaUrl($('#oll-url').value));
+  $('#oll-url-reset').onclick = () => saveOllamaUrl('');
+  bindDrop();
+  $('#open-settings').onclick = () => openDrawer();
   $('#close-settings').onclick = closeDrawer;
   $('#dim').onclick = closeDrawer;
   document.addEventListener('keydown', e => {
@@ -108,11 +149,17 @@ async function pick(kind) {
   const r = await api.pick_file(kind);
   if (r.cancelled) return;
   S[kind] = r;
-  if (kind === 'audio' && r.ok && !S.titleTouched) {
-    $('#title').value = r.name.replace(/\.[^.]+$/, '').slice(0, 80);
-  }
+  if (kind === 'audio') autoTitle(r);
   renderFile(kind);
   refresh();
+}
+
+// 강의 이름 칸이 비었거나 사용자가 적은 이름이 아니면 녹음 파일 이름(확장자 뺌)으로 채운다
+function autoTitle(f) {
+  const box = $('#title');
+  if (!f || !f.ok || (S.titleTouched && box.value.trim())) return;
+  box.value = f.name.replace(/\.[^.]+$/, '').slice(0, 80);
+  S.titleTouched = false;
 }
 
 function renderFile(kind) {
@@ -120,39 +167,223 @@ function renderFile(kind) {
   const card = $(`#${kind}-card`);
   card.classList.toggle('empty', !f);
   card.classList.toggle('bad', !!f && !f.ok);
+  card.classList.toggle('drag', UI.drag);
   $(`#${kind}-pick`).textContent = f ? '바꾸기' : '고르기';
   $(`#${kind}-clear`).hidden = !f;
   const name = $(`#${kind}-name`), info = $(`#${kind}-info`);
   info.className = 'fm';
-  if (!f) {
-    name.textContent = kind === 'audio' ? '녹음 파일을 고르세요' : '강의 PDF를 고르세요';
-    info.textContent = kind === 'audio' ? '이미 있는 파일 (앱에서 녹음하지 않아요)' : 'PDF가 없으면 쪽수 대조 없이 노트를 만들어요';
-    return;
-  }
+  if (UI.drag) { [name.textContent, info.textContent] = DRAG_TEXT; return; }
+  if (!f) { [name.textContent, info.textContent] = EMPTY_TEXT[kind]; return; }
   name.textContent = f.name;
   if (!f.ok) { info.textContent = f.error; info.classList.add('err'); return; }
-  if (kind === 'audio') info.textContent = `${f.info} · 이미 있는 파일 (앱에서 녹음하지 않아요)`;
+  if (kind === 'audio') info.textContent = `${f.info} · 이미 있는 파일`;
   else if (f.warn) { info.textContent = `${f.info} · ${f.warn}`; info.classList.add('warn'); }
   else info.textContent = f.info;
 }
 
+// ── 끌어다 놓기: 화면은 '끌어 오는 중' 모양만 맡고, 파일은 파이썬이 읽어 window.onDropped 로 알려 준다 ──
+let dragDepth = 0;
+function bindDrop() {
+  const hasFiles = e => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  document.addEventListener('dragenter', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (dragDepth++ === 0) setDrag(true);
+  });
+  document.addEventListener('dragover', e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  // 칸 사이를 지날 때마다 들어옴·나감이 오므로 깊이를 세어 창 밖으로 나갔을 때만 끈다
+  document.addEventListener('dragleave', e => {
+    if (!hasFiles(e)) return;
+    if (--dragDepth <= 0) { dragDepth = 0; setDrag(false); }
+  });
+  document.addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; setDrag(false); });
+}
+
+function setDrag(on) {
+  on = on && UI.screen === 'input';
+  if (UI.drag === on) return;
+  UI.drag = on;
+  $('#name-card').classList.toggle('faded', on);
+  $('#in-right').classList.toggle('faded', on);
+  renderFile('audio'); renderFile('pdf');
+}
+
+// 파이썬이 놓은 파일을 가려 낸 결과 — {audio, pdf, notices}
+window.onDropped = result => {
+  const r = result || {};
+  dragDepth = 0; setDrag(false);
+  ['audio', 'pdf'].forEach(kind => {
+    if (!r[kind]) return;
+    S[kind] = r[kind];
+    if (kind === 'audio') autoTitle(r.audio);
+    renderFile(kind);
+  });
+  (r.notices || []).forEach(toast);
+  if (r.audio || r.pdf) refresh();
+};
+
+// 창 왼쪽 아래([노트 만들기] 줄 왼쪽)에 겹쳐 뜨는 알림. 6초 뒤 사라지거나 [닫기]. 포커스는 가져가지 않는다.
+function toast(n) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (n.kind === 'info' ? ' info' : '');
+  // 첫 줄의 파일 이름만 굵게(이름은 파이썬이 따로 준다)
+  const title = n.name ? esc(n.title).replace(esc(n.name), `<b>${esc(n.name)}</b>`) : esc(n.title);
+  el.innerHTML = `<div style="flex:1;min-width:0">${title}${n.detail ? `<br><span class="fm">${esc(n.detail)}</span>` : ''}</div><button class="btn sm" type="button">닫기</button>`;
+  let timer = 0;
+  const close = () => { clearTimeout(timer); el.remove(); };
+  timer = setTimeout(close, 6000);
+  $('button', el).onclick = close;
+  $('#toasts').appendChild(el);
+}
+
+// ── 저장 위치 ──
+async function pickFolder() {
+  const r = await api.pick_folder();
+  if (!r || r.cancelled) return;
+  if (r.save) { S.save = r.save; renderSave(); refresh(); }
+  else if (r.error) setGoError(r.error);
+}
+
+async function resetFolder() {
+  const r = await api.reset_folder();
+  if (r && r.save) { S.save = r.save; renderSave(); refresh(); }
+}
+
+function renderSave() {
+  if (!S.save) return;
+  $('#save-reset').hidden = !!S.save.is_default;
+  $('#save-path').dataset.full = S.save.display || '';
+  fitPath($('#save-path'));
+  renderTarget();
+}
+
+// 긴 폴더 경로는 가운데를 …으로 줄이고 맨 앞과 끝 두 폴더는 남긴다
+function fitPath(el) {
+  if (!el || el.dataset.full == null) return;
+  const full = el.dataset.full;
+  el.textContent = full; el.title = full;
+  if (el.scrollWidth <= el.clientWidth) return;
+  const sep = full.includes('\\') ? '\\' : '/';
+  const parts = full.split(sep);
+  if (parts.length < 4) return; // 줄일 가운데 폴더가 없으면 끝을 …으로(CSS)
+  const tail = parts.slice(-2).join(sep);
+  let head = parts.slice(0, -2);
+  while (head.length > 1) {
+    head = head.slice(0, -1);
+    el.textContent = `${head.join(sep)}${sep}…${sep}${tail}`;
+    if (el.scrollWidth <= el.clientWidth) return;
+  }
+}
+
+// 저장되는 폴더 줄: 이름 없음 안내 / 최종 폴더 / 같은 이름이 있어 번호를 붙인 폴더 / 쓸 수 없는 위치
+function renderTarget() {
+  const t = S.check && S.check.target, el = $('#save-target');
+  const bad = Boolean((t && t.error) || (S.save && S.save.writable === false));
+  $('#save-fld').classList.toggle('err', bad);
+  if (bad) el.innerHTML = '<span class="e">이 위치에는 쓸 수 없어요 — 다른 폴더를 골라요</span>';
+  else if (!t) el.textContent = '저장되는 폴더: 강의 이름을 적으면 여기에 보여요';
+  else if (t.renamed) el.innerHTML = `같은 이름 폴더가 있어요 → <span class="p">${esc(t.display)}</span> 에 저장해요`;
+  else el.innerHTML = `저장되는 폴더: <span class="p">${esc(t.display)}</span>`;
+  el.title = el.textContent;
+}
+
+// 에이전트가 열 폴더 = 저장되는 폴더(강의 이름이 없으면 저장 위치)
+function agentFolder() {
+  const t = S.check && S.check.target;
+  return (t && !t.error && t.display) || (S.save && S.save.display) || S.root;
+}
+
+// ── 받아쓰기 고르기: GPU · CPU · 인터넷(Groq). GPU 는 라이브러리 상태에 따라 고를 수 없거나 받는 단추가 붙는다 ──
+function sttCard(id, cls, speed, n2, extra = '') {
+  const can = !cls, sel = can && S.stt === id;
+  return `<div class="ar${cls ? ' ' + cls : ''}${sel ? ' sel' : ''}" data-stt="${id}" role="radio" aria-checked="${sel}" aria-disabled="${!can}" tabindex="${can ? 0 : -1}">
+    <i class="rb"></i><div class="tx"><div class="n1">${STT_NAME[id]}${speed ? `<span>${speed}</span>` : ''}</div><div class="n2">${n2}</div></div>${extra}</div>`;
+}
+
 function renderStt() {
-  $$('#stt-seg button').forEach(b => b.classList.toggle('sel', b.dataset.stt === S.stt));
+  const g = S.gpu || {state: 'none'};
+  const getBtn = `<button class="btn sm" type="button" data-act="gpu-download">라이브러리 받기${g.size_text ? ` · ${esc(about(g.size_text))}` : ''}</button>`;
+  let gpu;
+  if (g.state === 'ready') gpu = sttCard('gpu', '', '빠름', esc(`${STT_TIME.gpu}${g.name ? ` · ${g.name} ✓` : ''}`));
+  else if (g.state === 'missing') gpu = sttCard('gpu', 'wait', '', '가속 라이브러리가 없어요 · 받으면 빨라져요', getBtn);
+  else if (g.state === 'downloading') {
+    gpu = sttCard('gpu', 'wait', '', esc(`받는 중 · ${progText(g)}`),
+      `<button class="btn sm" type="button" data-act="gpu-cancel">중지</button><div class="pb"><i style="width:${pctOf(g)}%"></i></div>`);
+  } else if (g.state === 'failed') gpu = sttCard('gpu', 'wait', '', `<span class="e">받지 못했어요${g.error ? ` · ${esc(g.error)}` : ''}</span>`, getBtn);
+  else gpu = sttCard('gpu', 'off', '', '이 PC에서 NVIDIA GPU를 찾지 못했어요');
+  const keyLink = hasKey('groq') ? '' : ' · <span class="link" data-link="key-groq">설정에서 키 넣기</span>';
+  const focused = document.activeElement && document.activeElement.closest && document.activeElement.closest('#stt-list .ar');
+  $('#stt-list').innerHTML = gpu
+    + sttCard('cpu', '', '느림', `${STT_TIME.cpu} · 언제나 쓸 수 있어요`)
+    + sttCard('groq', '', '빠름', `${STT_TIME.groq} · 키 필요 · 무료 한도 안에서${keyLink}`);
+  // 다시 그려도 키보드로 고르던 칸의 포커스를 잃지 않게
+  if (focused) { const again = $(`#stt-list .ar[data-stt="${focused.dataset.stt}"]`); if (again && again.tabIndex >= 0) again.focus(); }
+}
+
+function onSttClick(e) {
+  if (e.target.closest('[data-link]')) return;
+  const act = e.target.closest('[data-act]');
+  if (act) { gpuAction(act.dataset.act); return; }
+  const c = e.target.closest('.ar');
+  if (c && c.getAttribute('aria-disabled') !== 'true') pickStt(c.dataset.stt);
+}
+
+function pickStt(v) {
+  if (S.stt === v) return;
+  S.stt = v;
+  renderStt();
+  api.set_stt(v);
+  refresh();
 }
 
 function renderModels() {
+  const o = S.check && S.check.ollama;
+  const ollNeed = Boolean(o && !o.ready && !o.has_model);
   $('#model-list').innerHTML = S.meta.map(m => {
     const sel = S.model === m.id, ok = hasKey(m.id);
+    let note = (MODEL_NOTE[m.id] || '') + (ok ? '' : ` · <span class="need" data-link="key-${m.id}">설정에서 키 넣기</span>`);
+    if (ok && m.id === 'ollama' && ollNeed) {
+      note = '키 없음 · <span class="warn">모델이 아직 없어요</span> · <span class="need" data-link="ollama">설정에서 모델 받기</span>';
+    }
     return `<button class="mc${sel ? ' sel' : ''}${ok ? '' : ' nokey'}" data-model="${m.id}" role="radio" aria-checked="${sel}">
       <div class="rb"></div><div style="flex:1;min-width:0"><div class="nm"><b>${esc(m.label)}</b><span class="tier">${TIER[m.tier]}</span></div>
-      <p>${MODEL_NOTE[m.id] || ''}${ok ? '' : ' · <span class="need">설정에서 키 넣기</span>'}</p></div></button>`;
+      <p>${note}</p></div></button>`;
   }).join('');
-  $$('#model-list .mc').forEach(b => b.onclick = () => {
+  $$('#model-list .mc').forEach(b => b.onclick = e => {
+    if (e.target.closest('[data-link]')) return; // 링크는 설정 서랍을 연다(문서 전체 클릭 처리)
     const id = b.dataset.model;
-    if (!hasKey(id)) { openDrawer(); return; }
+    if (!hasKey(id)) { openDrawer(`key-${id}`); return; }
     S.model = id;
     renderModels(); refresh();
   });
+}
+
+// ── 받는 양·남은 시간 글 ──
+const pctOf = p => Math.max(0, Math.min(100, Math.round(Number(p.pct) || 0)));
+const bareSize = t => String(t || '').replace(/^약\s*/, '');
+const about = t => (t ? `약 ${bareSize(t)}` : '');
+function amount(got, total) {
+  if (typeof got === 'string' || typeof total === 'string') return `${got} / ${total}`;
+  const [div, unit] = total >= 2 ** 30 ? [2 ** 30, 'GB'] : [2 ** 20, 'MB'];
+  return `${(got / div).toFixed(1)} / ${(total / div).toFixed(1)} ${unit}`;
+}
+function etaText(s) {
+  s = Number(s);
+  if (!(s > 0)) return '';
+  return s >= 3600 ? `${Math.floor(s / 3600)}시간 ${Math.round((s % 3600) / 60)}분` : `${Math.max(1, Math.round(s / 60))}분`;
+}
+// 예: 0.4 / 1.1 GB · 36% · 남은 약 2분
+function progText(p) {
+  const parts = [];
+  if (p.total) parts.push(amount(p.got || 0, p.total));
+  parts.push(`${pctOf(p)}%`);
+  const eta = etaText(p.eta_s);
+  if (eta) parts.push(`남은 약 ${eta}`);
+  return parts.join(' · ');
 }
 
 function params() {
@@ -172,26 +403,51 @@ async function refresh() {
   if (seq !== checkSeq) return; // 더 새로운 검사가 있으면 버린다
   S.check = c;
   $('#start').disabled = !c.ok || UI.running;
-  $('#why').textContent = c.problems[0] || '';
-  const meta = S.meta.find(m => m.id === S.model);
-  const parts = [meta ? `모델 ${meta.label}` : '모델을 고르세요', `받아쓰기 ${S.stt === 'groq' ? '인터넷(Groq)' : '내 PC'}`];
-  if (c.has_transcript) parts.push('전사.txt 있음 — 받아쓰기 건너뜀');
-  $('#go-summary').textContent = parts.join(' · ');
+  renderGo();
+  renderTarget();
+  const renamed = Boolean(c.target && c.target.renamed);
   const notes = [];
   if (c.has_transcript) notes.push('강의 폴더에 전사.txt가 있어 녹음 없이도 만들 수 있어요.');
-  if (c.has_note) notes.push('이 모델로 만든 노트가 이미 있어요(다시 만들면 덮어쓸지 물어봐요).');
+  // 같은 이름 폴더가 있어 새 폴더에 저장할 때는 덮어쓸 일이 없으므로 그 말은 뺀다
+  if (c.has_note) notes.push(renamed ? '이 모델로 만든 노트가 이미 있어요.' : '이 모델로 만든 노트가 이미 있어요(다시 만들면 덮어쓸지 물어봐요).');
   else if (c.existing.length) notes.push(`이 강의는 ${c.existing.map(label).join(', ')}(으)로 만든 노트가 있어요.`);
   $('#title-note').innerHTML = esc(notes.join(' ')) + (c.has_note ? ' <button class="link" id="view-existing">이 노트 보기</button>' : '');
+  $('#title-note').hidden = !notes.length;
   if (c.has_note) $('#view-existing').onclick = () => { UI.fromRun = false; openResult($('#title').value, S.model); };
+  // Ollama 준비 상태가 바뀌었을 때만 모델 카드를 다시 그린다(글자를 칠 때마다 포커스를 잃지 않게)
+  const ollKey = JSON.stringify(c.ollama || null);
+  if (ollKey !== S.ollKey) { S.ollKey = ollKey; renderModels(); }
   renderStatus();
+}
+
+// [노트 만들기] 왼쪽 한 줄: 만들 수 있으면 요약, 아니면 이유(끝 ' · ' 뒤는 설정 서랍을 여는 링크)
+function renderGo() {
+  const el = $('#go-msg'), c = S.check;
+  el.className = 'fm';
+  if (!c) { el.textContent = ''; return; }
+  if (c.ok) { el.textContent = c.summary || ''; return; }
+  const r = c.reason || (c.problems && c.problems[0] ? {text: c.problems[0], link: null} : null);
+  if (!r) { el.textContent = ''; return; }
+  const text = String(r.text || ''), i = text.lastIndexOf(' · ');
+  el.innerHTML = r.link && i >= 0
+    ? `${esc(text.slice(0, i))} · <button class="link" type="button" data-link="${esc(r.link)}">${esc(text.slice(i + 3))}</button>`
+    : esc(text);
+}
+
+// 시작하지 못한 이유·노트를 열지 못한 이유는 오류색으로
+function setGoError(msg) {
+  const el = $('#go-msg');
+  el.className = 'fm err';
+  el.textContent = msg;
 }
 
 // ── 상태줄 ────────────────────────────────────────────────
 function renderStatus() {
-  $('#sb-folder').textContent = (S.check && S.check.folder) || S.root;
+  // 상태 줄의 폴더는 넣기 화면과 같은 꼴(문서\…)로 — 파이썬이 display 를 주지 않으면 전체 경로
+  $('#sb-folder').textContent = UI.screen === 'run' && R && R.folder ? (R.display || R.folder) : agentFolder();
   const right = $('#sb-right');
   if (UI.screen === 'result' && RES.data) {
-    $('#sb-folder').textContent = RES.data.folder;
+    $('#sb-folder').textContent = RES.data.display || RES.data.folder;
     right.className = '';
     const f = RES.tab === 'note' ? RES.data.note_file : RES.data.questions_file;
     right.textContent = f ? `저장됨 · ${f}` : '';
@@ -210,20 +466,187 @@ function renderStatus() {
 }
 
 // ── 설정 서랍 ──────────────────────────────────────────────
-async function openDrawer() {
+// target: 'ollama' | 'gpu' | 'key-claude' | 'key-groq' — 그 카드가 보이게 연다
+const DRAWER_CARD = {ollama: '#oll-card', gpu: '#gpu-card', 'key-claude': '#key-card', 'key-groq': '#key-card'};
+async function openDrawer(target) {
+  target = typeof target === 'string' ? target : '';
   $('#dim').hidden = false; $('#drawer').hidden = false;
-  $('#drawer-folder').textContent = (S.check && S.check.folder) || S.root;
+  $('#drawer-folder').textContent = agentFolder();
   $$('.key-row').forEach(row => { $('.msg', row).textContent = ''; renderKey(row); });
-  const chip = $('#ollama-chip');
-  chip.className = 'chip'; chip.textContent = '확인 중';
-  const o = await api.ollama_status();
-  chip.className = 'chip ' + (o.ok ? 'ok' : 'warn');
-  chip.textContent = o.ok ? '연결됨' : '꺼져 있음';
+  $('#oll-msg').textContent = ''; $('#gpu-msg').textContent = '';
+  renderOllama(); renderGpuCard();
+  scrollDrawerTo(target);
+  gpuPoll();
+  const o = await ollamaPoll();
+  // 따로 고른 카드가 없고 로컬 모델이 준비 안 됐으면 「로컬 모델」이 보이게 내린다
+  if (!target && o && !o.ready && !$('#drawer').hidden) scrollDrawerTo('ollama');
+}
+
+function scrollDrawerTo(target) {
+  const d = $('#drawer'), card = DRAWER_CARD[target] && $(DRAWER_CARD[target]);
+  d.scrollTop = card ? Math.max(0, card.offsetTop - 60) : 0;
 }
 
 function closeDrawer() {
   $('#dim').hidden = true; $('#drawer').hidden = true;
   $$('.key-input').forEach(i => { i.value = ''; });
+  ollSeq++; clearTimeout(ollTimer); // 서랍이 닫히면 Ollama 다시 확인을 멈춘다
+  refresh(); // 서랍에서 바꾼 것(모델 받기·켜기·GPU 라이브러리)을 넣기 화면에 반영
+}
+
+// ── 설정: 로컬 모델(Ollama) ──
+// 서랍이 열려 있고 준비가 안 됐으면 3초마다, 모델을 받는 중이면 1초마다 다시 확인한다
+let ollTimer = 0, ollSeq = 0;
+async function ollamaPoll() {
+  clearTimeout(ollTimer);
+  const seq = ++ollSeq;
+  let o;
+  try { o = await api.ollama_status(); } catch (_) { o = null; }
+  if (seq !== ollSeq) return S.oll; // 그 사이 더 새로운 확인이 있었거나 서랍이 닫힘
+  if (o) { S.oll = o; renderOllama(); }
+  if (!$('#drawer').hidden) {
+    const pulling = o && o.pull && o.pull.state === 'pulling';
+    if (pulling) ollTimer = setTimeout(ollamaPoll, 1000);
+    else if (!o || !o.ready) ollTimer = setTimeout(ollamaPoll, 3000);
+  }
+  return o;
+}
+
+const stepRow = (cls, mark, name, sub, btn = '') =>
+  `<div class="stp ${cls}"><div class="mk2">${mark}</div><div class="tx"><div class="nm">${name}</div><div class="sb3">${sub}</div></div>${btn}</div>`;
+const actBtn = (act, text) => `<button class="btn" type="button" data-act="${act}">${text}</button>`;
+
+function renderOllama() {
+  const o = S.oll;
+  const model = (o && o.model) || S.ollModel;
+  $('#oll-title').textContent = `로컬 모델 (Ollama · ${model})`;
+  if (!o) { $('#oll-state').textContent = ''; return; }
+  const m = esc(model), p = o.pull || {state: 'idle'};
+  const pulling = p.state === 'pulling', failed = p.state === 'failed';
+  const size = bareSize(o.model_size_text);
+  const hs = $('#oll-state');
+  if (o.ready) { hs.className = 'hs ok'; hs.textContent = '준비됐어요 ✓'; }
+  else if (pulling) { hs.className = 'hs run'; hs.textContent = `받는 중 ${pctOf(p)}%`; }
+  else if (failed) { hs.className = 'hs e'; hs.textContent = '받지 못했어요'; }
+  else { hs.className = 'hs'; hs.textContent = '준비 안 됨'; }
+  const rows = [];
+  rows.push(o.installed
+    ? stepRow('ok', '✓', 'Ollama 프로그램', `깔려 있어요${o.version ? ` · ${esc(o.version)}` : ''}`)
+    : stepRow('go', '', 'Ollama 프로그램', '안 깔려 있어요', actBtn('oll-download', 'Ollama 받는 곳 열기')));
+  rows.push(!o.installed ? stepRow('wt', '', 'Ollama 켜기', '먼저 Ollama를 깔아요')
+    : o.running ? stepRow('ok', '✓', 'Ollama 켜기', '켜져 있어요')
+    : stepRow('go', '', 'Ollama 켜기', '꺼져 있어요', actBtn('oll-start', '켜기')));
+  if (!o.installed) rows.push(stepRow('wt', '', `모델 ${m} 받기`, '먼저 Ollama를 켜요'));
+  else if (!o.running) rows.push(stepRow('wt', '', `모델 ${m} 받기`, 'Ollama가 켜져야 확인할 수 있어요'));
+  else if (o.has_model) rows.push(stepRow('ok', '✓', `모델 ${m}`, `받아 두었어요${size ? ` · ${esc(size)}` : ''}`));
+  else if (pulling) {
+    rows.push(stepRow('go', '', `모델 ${m} 받기`, esc(`받는 중 · ${progText(p)}`), actBtn('oll-cancel', '중지')));
+    rows.push(`<div class="bar" style="margin:0 0 8px 32px"><i style="width:${pctOf(p)}%"></i></div>`);
+  } else if (failed) rows.push(stepRow('er', '!', `모델 ${m} 받기`, `받지 못했어요${p.error ? ` · ${esc(p.error)}` : ''}`, actBtn('oll-pull', '다시 받기')));
+  else rows.push(stepRow('go', '', `모델 ${m} 받기`, `아직 없어요${size ? ` · 약 ${esc(size)}` : ''}`, actBtn('oll-pull', '모델 받기')));
+  $('#oll-steps').innerHTML = rows.join('');
+  let note;
+  if (o.ready) note = `<span class="ok-t">준비됐어요</span> — 「1 넣기」에서 ${esc(label('ollama'))}을 고를 수 있어요.`;
+  else if (!o.installed) note = '받는 곳(ollama.com)이 브라우저로 열려요. 깔고 나면 이 화면이 알아서 다시 확인해요. <button class="link" type="button" data-act="oll-check">지금 다시 확인</button>';
+  else if (!o.running) note = '[켜기]는 이 PC의 Ollama를 켜요. 켜는 데 몇 초 걸려요.';
+  else if (pulling) note = '다른 화면을 써도 돼요. 앱을 닫으면 멈추고, 다시 열어 [모델 받기]를 누르면 이어서 받아요.';
+  else if (failed) note = '다시 받으면 받아 둔 곳부터 이어요.';
+  else note = size ? `받으려면 디스크에 ${esc(size)}가 필요해요${o.free_text ? ` · 남은 공간 ${esc(o.free_text)}` : ''}` : '';
+  $('#oll-note').innerHTML = note;
+  $('#oll-url-v').textContent = o.url || '';
+  if (document.activeElement !== $('#oll-url')) $('#oll-url').value = o.url || '';
+}
+
+async function ollAction(act, btn) {
+  const msg = $('#oll-msg');
+  msg.className = 'msg'; msg.textContent = '';
+  let r = null;
+  if (act === 'oll-download') r = await api.ollama_open_download();
+  else if (act === 'oll-start') { btn.disabled = true; r = await api.ollama_start(); }
+  else if (act === 'oll-pull') r = await api.ollama_pull();
+  else if (act === 'oll-cancel') r = await api.ollama_pull_cancel();
+  if (r && r.ok === false && r.error) { msg.className = 'msg err'; msg.textContent = r.error; }
+  ollamaPoll();
+}
+
+async function saveOllamaUrl(url) {
+  const r = await api.save_ollama_url(url);
+  const msg = $('#oll-msg');
+  msg.className = r.ok ? 'msg' : 'msg err';
+  msg.textContent = r.ok ? '' : (r.error || '');
+  if (r.status) { S.oll = r.status; if (!url || r.ok) $('#oll-url').value = r.status.url || ''; renderOllama(); }
+  ollamaPoll();
+}
+
+// ── 설정: 받아쓰기 GPU 가속 라이브러리 ──
+// 받는 동안 1초마다 다시 확인해 넣기 화면 ⑤ 칸과 설정 칸을 함께 갱신한다
+let gpuTimer = 0, gpuSeq = 0;
+async function gpuPoll() {
+  clearTimeout(gpuTimer);
+  const seq = ++gpuSeq;
+  let g;
+  try { g = await api.gpu_status(); } catch (_) { return; }
+  if (seq !== gpuSeq) return;
+  const before = S.gpu && S.gpu.state;
+  S.gpu = g;
+  renderStt(); renderGpuCard();
+  if (g.state === 'downloading') gpuTimer = setTimeout(gpuPoll, 1000);
+  if (before !== g.state) refresh();
+}
+
+async function gpuAction(act) {
+  const msg = $('#gpu-msg');
+  msg.className = 'msg'; msg.textContent = '';
+  if (act === 'gpu-download') await api.gpu_download();
+  else if (act === 'gpu-cancel') await api.gpu_cancel();
+  else if (act === 'gpu-remove') {
+    const r = await api.gpu_remove();
+    if (!r.ok) { msg.className = 'msg err'; msg.textContent = r.error || ''; }
+    else if (S.stt === 'gpu') pickStt('cpu'); // 지운 GPU 를 고른 채로 두지 않는다
+  }
+  gpuPoll();
+}
+
+// GPU 이름 뒤 조사(은/는) — 끝 글자의 받침으로 고른다(숫자·영문은 읽는 소리 기준)
+function topicJosa(word) {
+  const ch = String(word).trim().slice(-1);
+  if (!ch) return '는';
+  const code = ch.charCodeAt(0);
+  if (code >= 0xAC00 && code <= 0xD7A3) return (code - 0xAC00) % 28 ? '은' : '는';
+  if (/\d/.test(ch)) return '013678'.includes(ch) ? '은' : '는';
+  return /[lmnrLMNR]/.test(ch) ? '은' : '는';
+}
+
+function renderGpuCard() {
+  const g = S.gpu || {state: 'none'};
+  const name = g.name || '';
+  const hs = $('#gpu-state');
+  let row, note;
+  if (g.state === 'ready') {
+    hs.className = 'hs ok'; hs.textContent = '설치됨 ✓';
+    row = stepRow('ok', '✓', 'GPU 가속 라이브러리', esc(['설치됨', g.size_text && bareSize(g.size_text), name].filter(Boolean).join(' · ')), actBtn('gpu-remove', '지우기'));
+    note = '받아쓰기를 GPU로 할지 CPU로 할지는 「1 넣기」의 ⑤에서 골라요.';
+  } else if (g.state === 'missing') {
+    hs.className = 'hs'; hs.textContent = '없음';
+    row = stepRow('go', '', 'GPU 가속 라이브러리', esc(`없어요${name ? ` · ${name}${topicJosa(name)} 찾았어요` : ''}`),
+      actBtn('gpu-download', `받기${g.size_text ? ` · ${esc(about(g.size_text))}` : ''}`));
+    note = '받으면 「1 넣기」의 ⑤에서 GPU를 고를 수 있어요. 받는 동안은 CPU로 받아써요.';
+  } else if (g.state === 'downloading') {
+    hs.className = 'hs run'; hs.textContent = `받는 중 ${pctOf(g)}%`;
+    row = stepRow('go', '', 'GPU 가속 라이브러리 받는 중', esc(progText(g)), actBtn('gpu-cancel', '중지'))
+      + `<div class="bar" style="margin:0 0 8px 32px"><i style="width:${pctOf(g)}%"></i></div>`;
+    note = '다 받으면 이 칸이 「설치됨」으로 바뀌어요.';
+  } else if (g.state === 'failed') {
+    hs.className = 'hs e'; hs.textContent = '받지 못했어요';
+    row = stepRow('er', '!', 'GPU 가속 라이브러리', `받지 못했어요${g.error ? ` · ${esc(g.error)}` : ''}`, actBtn('gpu-download', '다시 받기'));
+    note = '받으면 「1 넣기」의 ⑤에서 GPU를 고를 수 있어요. 받는 동안은 CPU로 받아써요.';
+  } else {
+    hs.className = 'hs'; hs.textContent = 'GPU 없음';
+    row = stepRow('wt', '', 'GPU 가속 라이브러리', '필요 없어요 · 이 PC에서 NVIDIA GPU를 찾지 못했어요');
+    note = '이 PC는 CPU로 받아써요. 빨리 하려면 「1 넣기」의 ⑤에서 인터넷(Groq)을 골라요.';
+  }
+  $('#gpu-steps').innerHTML = row;
+  $('#gpu-note').textContent = note;
 }
 
 function renderKey(row) {
@@ -249,7 +672,7 @@ async function saveKey(row) {
   if (!r.ok) { msg.className = 'msg err'; msg.textContent = r.error; return; }
   S.keys = r.keys;
   msg.className = 'msg ok'; msg.textContent = '저장했어요.';
-  renderKey(row); renderModels(); refresh();
+  renderKey(row); renderModels(); renderStt(); refresh();
 }
 
 // ── ② 진행 ────────────────────────────────────────────────
@@ -285,10 +708,11 @@ async function startRun() {
   if (!r.ok) {
     // 입력 검사가 끝난 뒤에 이유를 적는다(검사가 나중에 끝나며 이유를 지우지 않게) — 예: Ollama가 꺼져 있음
     await refresh();
-    $('#why').textContent = r.error;
+    setGoError(r.error);
     return;
   }
-  R = {title: p.title, model: p.model, label: label(p.model), next: 0, steps: [], tools: [],
+  // 같은 이름 폴더가 있으면 파이썬이 번호를 붙인 새 폴더(「강의_01 (2)」)에 만든다 — 노트·문제는 그 이름으로 연다
+  R = {title: r.name || p.title, folder: r.folder || '', display: r.display || '', model: p.model, label: label(p.model), next: 0, steps: [], tools: [], sttLine: null,
        progress: null, ask: null, thinking: false, done: null, started: Date.now(), now: 0, end: null};
   UI.running = true; UI.hasRun = true; UI.hasResult = false; UI.fromRun = true;
   $('#stop').hidden = false; $('#stop').disabled = false; $('#stop').textContent = '중지';
@@ -365,12 +789,16 @@ function nowHtml(st) {
     const msg = R.done ? '끝났어요' : R.thinking ? '에이전트가 다음 도구를 고르는 중' : '준비 중';
     return `<div class="now-h"><span class="lbl">지금 쓰는 도구</span></div><div class="now-n" style="margin-top:12px;color:var(--t2)">${msg}</div>`;
   }
-  const stt = st.tool === 'transcribe_audio' && R.progress && R.progress.stt != null ? R.progress.stt : null;
+  const isStt = st.tool === 'transcribe_audio';
+  const stt = isStt && R.progress && R.progress.stt != null ? R.progress.stt : null;
+  // 받아쓰기 도구는 이름 줄에 장치를 짧게(whisper · GPU), 기록 칸에 device 줄을 더한다
+  const line = isStt && R.progress ? R.progress.stt_line : null;
+  const toolName = line && line.short ? line.short : st.tool;
   return `<div class="now-h"><span class="lbl">지금 쓰는 도구</span><span class="tm" data-t0="${st.t0}">${mmss(R.now - st.t0)}</span></div>
     <div class="now-b"><div class="ico"><svg viewBox="0 0 24 24">${ICON[st.g] || ICON.file}</svg></div><div style="min-width:0">
-      <div class="now-n">${esc(st.name)}</div><div class="fm">${esc(GROUPS[st.g] || st.chip)} · <span style="font-family:var(--mono)">${esc(st.tool)}</span></div></div></div>
+      <div class="now-n">${esc(st.name)}</div><div class="fm">${esc(GROUPS[st.g] || st.chip)} · <span style="font-family:var(--mono)">${esc(toolName)}</span></div></div></div>
     <div class="now-d">${esc(R.label)}이(가) 고른 도구예요</div>
-    <div class="log"><b>tool_call</b>&nbsp; ${esc(st.tool)}(${esc(st.args === '{}' ? '' : st.args)})${stt != null ? `<br><b>진행</b>&nbsp;&nbsp;&nbsp;&nbsp; 받아쓰기 ${Math.round(stt * 100)}%${R.progress.stt_device ? ` · ${esc(R.progress.stt_device)}` : ''}` : ''}</div>
+    <div class="log"><b>tool_call</b>&nbsp; ${esc(st.tool)}(${esc(st.args === '{}' ? '' : st.args)})${line && line.device ? `<br><b>device</b>&nbsp;&nbsp;&nbsp; ${esc(line.device)}` : ''}${stt != null ? `<br><b>진행</b>&nbsp;&nbsp;&nbsp;&nbsp; 받아쓰기 ${Math.round(stt * 100)}%` : ''}</div>
     ${stt != null ? `<div class="bar" style="margin-top:8px"><i style="width:${stt * 100}%"></i></div>` : ''}`;
 }
 
@@ -394,6 +822,7 @@ function renderRun() {
   list.innerHTML = html;
   if (nearBottom) list.scrollTop = list.scrollHeight;
   $('#run-model').textContent = `${R.title} · ${R.label}`;
+  renderSttLine();
   const running = R.steps.filter(x => x.state === 'run').pop();
   $('#run-title').textContent = R.done ? (STATUS[(R.end || R.done).status] || '끝났어요') : '노트를 만드는 중';
   $('#now-tool').innerHTML = nowHtml(running);
@@ -402,6 +831,25 @@ function renderRun() {
   $('#run-count').textContent = plan.length ? `${plan.filter(p => p.done).length} / ${plan.length} 단계` : '시작하는 중';
   $('#run-bar').style.width = `${Math.round((R.progress ? R.progress.frac : 0) * 100)}%`;
   renderClock();
+}
+
+// 제목 아래 받아쓰기 장치 한 줄(GPU·CPU·인터넷). 받아쓰기가 끝나도 남는다.
+// 바뀔 때만 다시 그려 0.3초마다의 갱신 사이에 링크를 누르는 일이 끊기지 않게 한다.
+function renderSttLine() {
+  const l = R.progress && R.progress.stt_line;
+  let html = '';
+  if (l) {
+    html = esc(l.text);
+    const strong = l.strong ? esc(l.strong) : '';
+    const i = strong ? html.indexOf(strong) : -1;
+    if (i >= 0) html = `${html.slice(0, i)}<b>${strong}</b>${html.slice(i + strong.length)}`;
+    if (l.link) html += ` · <button class="link" type="button" data-link="gpu">${esc(l.link)}</button>`;
+  }
+  if (html === R.sttLine) return;
+  R.sttLine = html;
+  const el = $('#run-stt');
+  el.innerHTML = html;
+  el.hidden = !html;
 }
 
 function renderClock() {
@@ -514,7 +962,7 @@ function notice(msg) {
     $('#run-msg').insertAdjacentHTML('beforeend', `<br><span class="bad">${esc(msg)}</span>`);
   } else {
     if (UI.screen !== 'input') show('input');
-    $('#why').textContent = msg;
+    setGoError(msg);
   }
 }
 

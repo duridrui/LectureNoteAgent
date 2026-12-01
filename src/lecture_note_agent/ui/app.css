@@ -57,47 +57,88 @@ code{font:12px var(--mono);background:var(--s2);padding:0 6px;border-radius:4px;
 button.chip:not(.pg):hover{background:var(--s3)}
 .col{display:flex;flex-direction:column;gap:16px;min-width:0}
 
-/* ── ① 넣기 ── */
-.in-left{flex:0 1 600px;min-width:480px;gap:16px}
-.in-right{flex:1}
-.dz{min-height:96px;padding:16px 20px;display:flex;align-items:flex-start;gap:16px}
-.dz.empty{border:1px dashed var(--edge);background:transparent}
+/* ── ① 넣기: 두 열(왼쪽 파일·이름 / 오른쪽 모델·받아쓰기) 위아래 끝을 맞추고, 아래 전체 폭에 [노트 만들기] 줄 ── */
+.row{display:flex;gap:12px;align-items:center}
+.ct.in{flex-direction:column;gap:0}
+.cols{flex:1;min-height:0;display:flex;gap:24px}
+.lc{flex:1.136 1 0;min-width:0;display:flex;flex-direction:column;gap:12px}
+.rc{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:16px}
+.lc>.card{display:flex;flex-direction:column;justify-content:center;padding:16px 20px}
+.lc>.fc{flex:1 1 0;min-height:90px}.lc>.nc{flex:1.3 1 0;min-height:178px}
+.bot{height:40px;flex:none;display:flex;align-items:center;gap:12px;margin-top:16px}
+.bot .fm{flex:1;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sec{flex:1 1 0;min-height:0;display:flex;flex-direction:column;gap:8px}
+.sec-h{display:flex;gap:12px;align-items:baseline;height:24px;flex:none;min-width:0}
+.sec-h .ttl{flex:none}.sec-h .cap2{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lst{flex:1 1 0;min-height:0;display:flex;flex-direction:column;gap:8px}
+.lst>*{flex:1 1 0;min-height:56px}
+/* 파일 칸: 비면 점선 1px, 끌어 오는 중엔 2px 점선 + 면 #333 */
+.dz-row{display:flex;align-items:flex-start;gap:16px}
+.dz-tx{flex:1;min-width:0}
+.dz-bt{display:flex;gap:8px;align-items:flex-start}
+.lc>.dz.empty{border:1px dashed var(--edge);padding:15px 19px}
+.dz.empty .fn{color:var(--t2)}
 .dz.bad{border-color:var(--err)}
+.lc>.dz.drag{border:2px dashed var(--hi);background:var(--s2);padding:14px 18px}
+.dz.drag .fn{color:var(--t)}
+.faded{opacity:.4}
+label.lab{display:block}
+#save-fld{flex:1;min-width:0}
+#save-fld.err{border-bottom:2px solid var(--err)}
+#save-path{flex:1;min-width:0}
+.tline{margin-top:6px;height:18px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tline .p{font:12px var(--mono);color:var(--t)}.tline .e{color:var(--err)}
+#title-note{margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .file{width:56px;height:56px;border-radius:4px;background:var(--s2);display:grid;place-items:center;flex:none}.file svg{width:28px;height:28px;stroke:var(--t2);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .fn{font-size:16px;font-weight:600;line-height:24px;color:var(--t);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fm{font-size:13px;color:var(--t3);line-height:18px}
 .fm.ok{color:var(--sg)}.fm.warn{color:var(--t)}.fm.err{color:var(--err)}
-.mc{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border-radius:8px;background:var(--s1);border:1px solid var(--line);min-height:84px;width:100%}
+.mc{display:flex;gap:14px;align-items:center;padding:10px 16px;border-radius:8px;background:var(--s1);border:1px solid var(--line);width:100%}
+.lst>.mc{min-height:68px}
 .mc:hover{background:var(--hov)}
-.mc.sel{border:2px solid var(--sg);background:var(--s2);padding:13px 15px}
+.mc.sel{border:2px solid var(--sg);background:var(--s2);padding:9px 15px}
 .mc.nokey b{color:#A6A6A6}
 /* 모델은 하나만 고르는 라디오 — 고른 것만 세이지 면 */
 .rb{width:20px;height:20px;border-radius:10px;border:1px solid var(--edge);flex:none;margin-top:2px;display:grid;place-items:center}.mc.sel .rb{border-color:var(--sg);background:var(--sg)}.mc.sel .rb:after{content:"";width:8px;height:8px;border-radius:4px;background:#000}
 .mc .nm{display:flex;align-items:baseline;gap:8px}.mc .nm .tier{margin-left:auto;font-size:13px;color:var(--t3)}
-.mc b{font-size:16px;line-height:24px;font-weight:600;color:var(--t)}.mc p{font-size:13px;line-height:19px;color:var(--t3);margin-top:2px}
-.mc .need{color:var(--lk)}
-/* 받아쓰기: 선택 카드 2개(라디오). 고른 것은 밝은 회색 2px 테두리 */
-.seg{display:flex;gap:12px}.seg button{flex:1;height:48px;border-radius:8px;border:1px solid var(--line);background:var(--s1);display:flex;align-items:center;gap:10px;padding:0 16px;font-size:14px;color:var(--t);white-space:nowrap}
-.seg button:before{content:"";width:20px;height:20px;border-radius:50%;border:1px solid var(--edge);flex:none;box-sizing:border-box}
-.seg button:hover{background:var(--hov)}
-.seg button.sel{border:2px solid var(--hi);background:var(--s2);padding:0 15px}
-.seg button.sel:before{border-color:var(--hi);background:radial-gradient(circle,#000 0 4px,var(--hi) 4.5px)}
+.mc b{font-size:16px;line-height:22px;font-weight:600;color:var(--t)}.mc p{font-size:13px;line-height:18px;color:var(--t3)}
+.mc .need{color:var(--lk)}.mc .warn{color:var(--t)}
+/* 받아쓰기 고르기: 모델 카드와 같은 높이·글. 고른 것은 밝은 회색 2px 테두리 + 면 #333 */
+.ar{position:relative;border-radius:8px;border:1px solid var(--line);background:var(--s1);display:flex;align-items:center;gap:10px;padding:0 16px;overflow:hidden;cursor:pointer}
+.ar:not(.off):not(.wait):hover{background:var(--hov)}
+.ar.sel{border:2px solid var(--hi);background:var(--s2);padding:0 15px}
+.ar.off,.ar.wait{cursor:default}
+.ar .rb{margin-top:0}.ar.sel .rb{border-color:var(--hi);background:var(--hi)}.ar.sel .rb:after{content:"";width:8px;height:8px;border-radius:4px;background:#000}
+.ar.off .rb,.ar.wait .rb{border-color:#555}
+.ar .tx{flex:1;min-width:0}
+.ar .n1{font-size:16px;line-height:22px;color:var(--t);font-weight:600;display:flex;gap:8px;align-items:baseline}
+.ar .n1 span{margin-left:auto;font-size:13px;font-weight:400;color:var(--t3)}
+.ar .n2{font-size:13px;line-height:18px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ar .n2 .e{color:var(--err)}
+.ar.off .n1,.ar.off .n2,.ar.off .n1 span{color:var(--t4)}
+.ar .btn{margin-left:8px}
+.ar .pb{position:absolute;left:0;right:0;bottom:0;height:4px;background:var(--s3)}.ar .pb i{display:block;height:100%;background:#D0D0D0}
+/* 알림: 폭 540 · 최소 높이 56 · 왼쪽 선 3px(오류 #FF99A4 / 안내 #9A9A9A) · [노트 만들기] 줄 왼쪽 위에 겹침 */
+.toasts{position:absolute;left:24px;bottom:36px;z-index:4;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.toast{pointer-events:auto;width:540px;min-height:56px;background:var(--s2);border:1px solid var(--line2);border-left:3px solid var(--err);border-radius:8px;padding:8px 8px 8px 16px;display:flex;align-items:center;gap:12px;color:var(--t);font-size:14px;line-height:20px}
+.toast.info{border-left-color:var(--edge)}
+.toast .fm{font-size:13px}
 .fld{height:32px;border-radius:4px;background:var(--fld);border:1px solid var(--line);border-bottom-color:var(--edge);display:flex;align-items:center;padding:0 10px;font-size:14px;color:var(--t);gap:8px}
 .fld:focus-within{border-bottom:2px solid var(--hi);background:#1A1A1A}
 .fld input{flex:1;min-width:0;background:none;border:0;outline:0;font-size:14px;user-select:text}
 .fld input::placeholder{color:#A6A6A6}
 .fld .mono{font:13px var(--mono);color:var(--t);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 label.l{font-size:13px;color:var(--t2);margin-bottom:6px;display:flex;align-items:center;gap:6px}
-label.l.lab{color:var(--sg)}
-.go{display:flex;align-items:center;gap:12px}
-.why{font-size:13px;line-height:18px;color:var(--err)}
 .link{color:var(--lk);font-size:13px}.link:hover{text-decoration:underline}
 
-/* ── ② 진행: 왼쪽 지금 쓰는 도구 카드, 오른쪽 쓴 순서 ── */
-.run-left{flex:0 0 520px;gap:12px;min-height:0;overflow-y:auto}
-.run-right{flex:1;gap:8px;min-height:0}
+/* ── ② 진행: 왼쪽 지금 쓰는 도구 카드, 오른쪽 쓴 순서(위·아래 끝을 맞춤) ── */
+.run-left{flex:1 1 0;gap:12px;min-height:0;overflow-y:auto}
+.run-right{flex:1.15 1 0;gap:8px;min-height:0}
 .run-big{font-size:20px;line-height:28px;font-weight:600;color:var(--t)}
 .run-sub{font-size:14px;line-height:20px;color:var(--t3);margin-top:2px}
-.now{border:1px solid var(--sg);padding:20px 24px;flex:none}
+/* 받아쓰기 장치 한 줄: 13 #D6D6D6 · 핵심 #FFFFFF · 넘치면 끝을 … */
+.run-stt{font-size:13px;line-height:20px;height:20px;color:var(--t2);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.run-stt b{color:var(--t)}
+.now{border:1px solid var(--sg);padding:20px 24px;flex:1 0 auto}
+.now:has(.now-b){display:flex;flex-direction:column;justify-content:space-between}
 .now-h{display:flex;align-items:center;gap:6px}.now-h .lbl{font-size:13px;font-weight:600;color:var(--sg)}.now-h .tm{margin-left:auto;font:13px var(--mono);color:var(--t3)}
 .now-b{display:flex;gap:16px;margin-top:12px;align-items:flex-start}
 .now-b .ico{width:64px;height:64px;border-radius:4px;background:var(--s2);display:grid;place-items:center;flex:none}.now-b .ico svg{width:32px;height:32px;stroke:var(--sg);fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
@@ -105,10 +146,14 @@ label.l.lab{color:var(--sg)}
 .now-d{margin-top:12px;font-size:14px;line-height:22px;color:var(--t2)}
 .used{font-size:13px;line-height:18px;color:var(--t3);padding:0 4px}.used b{color:var(--t2);font-weight:400}
 .tl{display:flex;flex-direction:column;position:relative;overflow-y:auto;flex:1;min-height:0}
-.sp2{display:flex;gap:14px;padding:10px 12px;position:relative;align-items:flex-start;border-radius:4px;flex:none}
-.sp2:not(:last-child):not(.sep):before{content:"";position:absolute;left:80px;top:28px;bottom:-10px;width:2px;background:#444}
+/* 쓴 순서 줄은 남는 높이를 똑같이 나눠 늘어나고(많으면 원래 높이로 스크롤), 점은 줄 가운데.
+   잇는 선은 줄마다 위 반·아래 반을 따로 그려 줄 높이가 달라도 끊기지 않게 한다. */
+.sp2{display:flex;gap:14px;padding:10px 12px;position:relative;align-items:center;border-radius:4px;flex:1 0 auto}
+.sp2.sep{flex:none}
+.sp2:not(.sep):has(+ .sp2:not(.sep)):before{content:"";position:absolute;left:80px;top:50%;bottom:0;width:2px;background:#444}
+.sp2:not(.sep)+.sp2:not(.sep):after{content:"";position:absolute;left:80px;top:0;height:50%;width:2px;background:#444}
 .sp2 .tm{width:48px;font:12px/20px var(--mono);color:var(--t3);flex:none;text-align:right;padding-top:1px}
-.st{width:14px;height:14px;border-radius:50%;flex:none;margin-top:3px;border:2px solid var(--edge);background:var(--win);position:relative;z-index:1}
+.st{width:14px;height:14px;border-radius:50%;flex:none;border:2px solid var(--edge);background:var(--win);position:relative;z-index:1}
 .st.d{background:#6A6A6A;border-color:#6A6A6A}.st.r{background:var(--sg);border-color:var(--sg)}.st.e{background:var(--err);border-color:var(--err)}
 .sp2.run{background:var(--s2);box-shadow:inset 3px 0 0 var(--sg)}
 .tn{font-size:15px;line-height:22px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -184,10 +229,32 @@ button.choice:hover{background:var(--hov)}
 .gerr{font-size:13px;color:var(--err)}
 .gsum{flex:1;max-width:860px;gap:8px;overflow-y:auto;padding:2px}
 
-/* ── 설정 패널 (폭 440, 오른쪽에서. 뒤를 가리지 않고 그림자 없음) ── */
+/* ── 설정 패널 (폭 520, 오른쪽에서. 뒤를 가리지 않고 그림자 없음. 길어서 안에서 스크롤) ── */
 .dim{position:absolute;inset:0;background:transparent;z-index:5}
 #ask-dim{background:rgba(0,0,0,.45)}
-.drawer{position:absolute;right:0;top:0;bottom:0;width:440px;max-width:100%;background:var(--win);border-left:1px solid var(--line2);padding:14px 20px;display:flex;flex-direction:column;gap:10px;z-index:6;overflow-y:auto;overflow-x:hidden}
+.drawer{position:absolute;right:0;top:0;bottom:0;width:520px;max-width:100%;background:var(--win);border-left:1px solid var(--line2);padding:14px 20px;display:flex;flex-direction:column;gap:12px;z-index:6;overflow-y:auto;overflow-x:hidden;scrollbar-color:#4A4A4A transparent}
+.drawer::-webkit-scrollbar-thumb{background:#4A4A4A;border:2px solid var(--win)}
+.drawer .row .ttl{margin:0}
+.drawer .hs{font-size:13px;color:var(--t3);white-space:nowrap}.drawer .hs.ok{color:var(--sg)}.drawer .hs.run{color:var(--t2)}.drawer .hs.e{color:var(--err)}
+.drawer .ok-t{color:var(--sg)}
+#oll-msg:empty,#gpu-msg:empty{display:none}
+/* 확인 세 줄: 높이 52 · 위 선 1px · 표시 원 20(끝남 ✓ 세이지 / 지금 할 일 2px #E6E6E6 / 기다림 #555 / 문제 !) */
+.st3{display:flex;flex-direction:column}
+.stp{display:flex;gap:12px;align-items:center;min-height:52px;padding:8px 0;border-top:1px solid var(--line)}
+.stp .mk2{width:20px;height:20px;border-radius:50%;flex:none;border:1px solid #7E7E7E;display:grid;place-items:center;font-size:12px;line-height:12px;color:var(--t)}
+.stp.ok .mk2{border-color:var(--sg);color:var(--sg);font-weight:700}
+.stp.go .mk2{border:2px solid var(--hi)}
+.stp.er .mk2{border-color:var(--err);color:var(--err);font-weight:700}
+.stp .tx{flex:1;min-width:0}.stp .nm{font-size:14px;line-height:20px;color:var(--t)}.stp .sb3{font-size:13px;line-height:18px;color:var(--t3)}
+.stp.wt .nm,.stp.wt .sb3{color:var(--t4)}.stp.wt .mk2{border-color:#555}
+.stp.ok .sb3{color:var(--sg)}.stp.er .sb3{color:var(--err)}.stp.go .sb3{color:var(--t2)}
+/* 접는 항목 「고급」: 높이 28 · 위 선 1px · ▸/▾ */
+.adv{margin-top:8px;border-top:1px solid var(--line);padding-top:8px}
+.adv-h{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--t2);height:28px;width:100%;text-align:left}
+.adv-h i{font-style:normal;width:14px;color:var(--t3)}
+.adv-v{margin-left:auto;color:var(--t3);font:12px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.adv-b{display:none;margin-top:6px}.adv.open .adv-b{display:block}
+#oll-url{font:13px var(--mono)}
 .drawer>*{min-width:0;flex:none}
 .drawer .card{padding:12px 16px}
 .drawer .dt{font-size:18px;line-height:26px;font-weight:600;color:var(--t);flex:1}

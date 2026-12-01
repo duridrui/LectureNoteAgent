@@ -50,3 +50,44 @@ def test_env_keys_fill_only_empty():
     s = with_env_keys(Settings(), env)
     assert s.claude_api_key == "sk-env" and s.groq_api_key == ""
     assert with_env_keys(Settings(claude_api_key="sk-file"), env).claude_api_key == "sk-file"
+
+
+def test_busy_settings_file_is_not_treated_as_broken(tmp_path, monkeypatch):
+    """Windows 에서 다른 쪽이 바꿔치기하는 순간 읽으면 '사용 중'으로 거절된다. 그것을 깨진 파일로 보고
+    옆으로 치우면 다음 저장이 기본값(키 없음)으로 덮어 API 키가 사라진다 — 다시 해 보고, 그래도 안 되면 오류를 낸다."""
+    import pathlib
+
+    import pytest
+    path = tmp_path / "settings.json"
+    save_settings(Settings(claude_api_key="sk-ant-keep"), path)
+    real = pathlib.Path.read_text
+    busy = {"n": 3}
+
+    def flaky(self, *a, **k):
+        if self == path and busy["n"] > 0:
+            busy["n"] -= 1
+            raise PermissionError(13, "사용 중")
+        return real(self, *a, **k)
+    monkeypatch.setattr(pathlib.Path, "read_text", flaky)
+    assert load_settings(path).claude_api_key == "sk-ant-keep"
+    busy["n"] = 100
+    with pytest.raises(PermissionError):
+        load_settings(path)
+    assert not (tmp_path / "settings.json.broken").exists() and path.is_file()
+
+
+def test_concurrent_updates_keep_every_field(tmp_path):
+    import threading
+
+    from lecture_note_agent.settings import update_settings
+    path = tmp_path / "settings.json"
+    save_settings(Settings(claude_api_key="sk-ant-keep"), path)
+    threads = [threading.Thread(target=update_settings, args=(path,), kwargs={"stt": s})
+               for s in ("gpu", "cpu", "groq") * 10]
+    threads += [threading.Thread(target=update_settings, args=(path,), kwargs={"save_root": f"/x/{i}"}) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    s = load_settings(path)
+    assert s.claude_api_key == "sk-ant-keep" and s.save_root.startswith("/x/")

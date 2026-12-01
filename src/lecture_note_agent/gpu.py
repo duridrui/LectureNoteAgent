@@ -24,6 +24,7 @@ import hashlib
 import os
 import shutil
 import sys
+import threading
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -81,13 +82,20 @@ _READY = "ready.txt"
 _PROBE = ("cublasLt64_12.dll", "cublas64_12.dll", "cudnn_graph64_9.dll", "cudnn_ops64_9.dll", "cudnn_cnn64_9.dll")
 _CUDA_12 = 12000  # cuDriverGetVersion 값: 1000*주판 + 10*부판
 
+_STALE_PART_SEC = 3600  # 이보다 오래 손대지 않은 임시 폴더만 '받다 꺼진 것'으로 보고 지운다
+
 _loaded: dict[Path, Any] = {}  # 올린 폴더 → add_dll_directory 핸들(버려지지 않게 들고 있는다)
+# 화면의 [받기]와 받아쓰기의 자동 받기가 한 프로세스에서 겹쳐도 한 번만 받게
+_fetch_lock = threading.Lock()
+_probed: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
 class Choice:
     devices: tuple[str, ...]  # 해 볼 차례: ("cuda", "cpu") 또는 ("cpu",)
-    note: str                 # 진행 화면에 보일 한 줄
+    note: str                 # 사람이 읽는 한 줄
+    name: str = ""            # GPU 이름(GPU 로 할 때)
+    reason: str = ""          # CPU 로만 할 때 그 까닭: "nogpu" | "nolib" (stt.Device 참고)
 
 
 def choose(on_status: StatusFn, cancelled: CancelFn) -> Choice:
@@ -96,18 +104,26 @@ def choose(on_status: StatusFn, cancelled: CancelFn) -> Choice:
         return Choice(("cuda", "cpu"), "GPU")
     gpu, why_not = probe_gpu()
     if not gpu:
-        return Choice(("cpu",), f"CPU — {why_not}")
+        return Choice(("cpu",), f"CPU — {why_not}", reason="nogpu")
     try:
         load_libs(ensure_libs(on_status, cancelled))
     except Cancelled:
         raise
     except (OSError, GpuLibError) as e:  # 연결·디스크·DLL 올리기(OSError) / 해시·zip(GpuLibError)
-        return Choice(("cpu",), f"CPU — GPU 라이브러리를 준비하지 못함: {e}")
-    return Choice(("cuda", "cpu"), f"GPU ({gpu})")
+        return Choice(("cpu",), f"CPU — GPU 라이브러리를 준비하지 못함: {e}", reason="nolib")
+    return Choice(("cuda", "cpu"), f"GPU ({gpu})", name=gpu)
 
 
 def probe_gpu() -> tuple[str, str]:
-    """NVIDIA 드라이버로 첫 GPU 이름을 읽는다. (이름, '') 또는 ('', 못 쓰는 이유)."""
+    """NVIDIA 드라이버로 첫 GPU 이름을 읽는다. (이름, '') 또는 ('', 못 쓰는 이유).
+    앱이 켜져 있는 동안 GPU 가 바뀌지는 않으므로 한 번만 묻는다."""
+    global _probed
+    if _probed is None:
+        _probed = _probe_gpu() if _WINDOWS else ("", "Windows 가 아님")
+    return _probed
+
+
+def _probe_gpu() -> tuple[str, str]:
     import ctypes
     try:
         cuda = ctypes.WinDLL("nvcuda.dll")
@@ -133,25 +149,55 @@ def is_ready(folder: Path) -> bool:
     return (folder / _READY).is_file() and all((folder / name).is_file() for p in PACKAGES for name in p.dlls)
 
 
+DOWNLOAD_SIZE = sum(p.size for p in PACKAGES)  # 받는 양(바이트) — 화면의 '약 1.1 GB'
+
+
+def installed_size(folder: Path | None = None) -> int:
+    """받아 둔 라이브러리가 디스크에서 차지하는 바이트(없으면 0)."""
+    folder = folder or libs_dir()
+    return sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) if is_ready(folder) else 0
+
+
+def remove_libs() -> None:
+    """[지우기] — 받아 둔 라이브러리 폴더를 지운다. 이 프로세스가 이미 올린 DLL 은 Windows 가 잠가 지울 수 없다."""
+    folder = libs_dir()
+    if folder in _loaded:
+        raise GpuLibError("이번 실행에서 이미 쓰고 있어 지금은 지울 수 없음 — 앱을 다시 연 뒤 지워요")
+    with _fetch_lock:
+        if folder.exists():
+            shutil.rmtree(folder)
+
+
 def ensure_libs(on_status: StatusFn, cancelled: CancelFn,
-                opener: Callable[..., Any] = urllib.request.urlopen) -> Path:
-    """라이브러리 폴더를 돌려준다. 없으면 받아서 푼다."""
+                opener: Callable[..., Any] = urllib.request.urlopen,
+                on_bytes: Callable[[int, int], None] | None = None) -> Path:
+    """라이브러리 폴더를 돌려준다. 없으면 받아서 푼다. on_bytes(받은 양, 전체) 는 화면의 막대용."""
     target = libs_dir()
     if is_ready(target):
         return target
+    with _fetch_lock:
+        if is_ready(target):  # 기다리는 동안 다른 쪽이 다 받았다
+            return target
+        return _fetch(target, on_status, cancelled, opener, on_bytes or (lambda got, total: None))
+
+
+def _fetch(target: Path, on_status: StatusFn, cancelled: CancelFn, opener: Callable[..., Any],
+           on_bytes: Callable[[int, int], None]) -> Path:
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
-    for old in parent.glob(f"{target.name}.part-*"):  # 지난번에 받다 꺼진 것
-        shutil.rmtree(old, ignore_errors=True)
+    _remove_stale_parts(parent, target.name)
     free = shutil.disk_usage(parent).free
     if free < NEED_FREE:
         raise GpuLibError(f"디스크 여유가 모자람({free / 2**30:.1f}GB 남음, {NEED_FREE / 2**30:.1f}GB 필요)")
     work = parent / f"{target.name}.part-{os.getpid()}"
+    shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     try:
+        done, total = 0, sum(p.size for p in PACKAGES)
         for pkg in PACKAGES:
             archive = work / PurePosixPath(pkg.url).name
-            _download(pkg, archive, on_status, cancelled, opener)
+            _download(pkg, archive, on_status, cancelled, opener, lambda got, base=done: on_bytes(base + got, total))
+            done += pkg.size
             on_status(f"GPU 라이브러리 푸는 중 — {pkg.name}")
             _extract(pkg, archive, work, cancelled)
             archive.unlink()
@@ -163,11 +209,29 @@ def ensure_libs(on_status: StatusFn, cancelled: CancelFn,
         work.replace(target)
     finally:
         shutil.rmtree(work, ignore_errors=True)  # 다 됐으면 이미 옮겨져 없다
+    # 판을 올렸으면 옛 판 폴더는 더 쓰지 않는다(1.7GB 가 제거 때까지 남지 않게)
+    for old in parent.iterdir():
+        if old.is_dir() and old != target and ".part-" not in old.name:
+            shutil.rmtree(old, ignore_errors=True)
     return target
 
 
+def _remove_stale_parts(parent: Path, name: str) -> None:
+    """지난번에 받다 꺼진 임시 폴더를 지운다. 다른 프로세스(앱과 명령줄을 같이 켠 경우)가 지금 받고 있는
+    폴더는 파일이 계속 바뀌므로, 한 시간 넘게 아무것도 바뀌지 않은 것만 지운다."""
+    import time
+    now = time.time()
+    for old in parent.glob(f"{name}.part-*"):
+        try:
+            newest = max([old.stat().st_mtime, *(p.stat().st_mtime for p in old.iterdir())])
+        except OSError:
+            continue
+        if now - newest > _STALE_PART_SEC:
+            shutil.rmtree(old, ignore_errors=True)
+
+
 def _download(pkg: Package, dest: Path, on_status: StatusFn, cancelled: CancelFn,
-              opener: Callable[..., Any]) -> None:
+              opener: Callable[..., Any], on_bytes: Callable[[int], None] = lambda got: None) -> None:
     digest, got, shown = hashlib.sha256(), 0, -1
     total_mb = pkg.size // _MB
     with opener(pkg.url, timeout=60) as resp, open(dest, "wb") as out:
@@ -177,6 +241,7 @@ def _download(pkg: Package, dest: Path, on_status: StatusFn, cancelled: CancelFn
             out.write(chunk)
             digest.update(chunk)
             got += len(chunk)
+            on_bytes(got)
             if got // (8 * _MB) != shown:  # 화면 글을 8MB 마다만 바꾼다
                 shown = got // (8 * _MB)
                 on_status(f"GPU 라이브러리 내려받는 중 — {pkg.name} {got // _MB:,} / {total_mb:,}MB")

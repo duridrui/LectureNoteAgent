@@ -43,7 +43,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python 
 - 약 2분 뒤 `installer\Output\LectureNoteAgent-Setup-0.1.0.exe`(약 107MB)가 생긴다.
 - 이 파일을 실행해 마법사를 따라가면 `%LOCALAPPDATA%\Programs\LectureNoteAgent`에 설치되고(관리자 권한 필요 없음, 약 400MB) 시작 메뉴에 **LectureNote Agent**가 생긴다.
 - 설치한 PC에는 Python도 Node.js도 필요 없다. 설치 파일 안에 함께 들어 있다.
-- 제거는 윈도우 설정의 앱 목록에서 한다. 만든 노트(`문서\LectureNoteAgent`)와 설정(`%APPDATA%\LectureNoteAgent\settings.json`)은 지우지 않고 남긴다.
+- 제거는 윈도우 설정의 앱 목록에서 한다. 만든 노트(저장 위치의 강의 폴더, 처음 값 `문서\LectureNoteAgent`)와 설정(`%APPDATA%\LectureNoteAgent\settings.json`)은 지우지 않고 남긴다.
 
 ### 2. 소스에서 바로 실행하기
 
@@ -73,26 +73,26 @@ py -3.12 -m venv .venv
 |---|---|
 | Claude Haiku 5.5 (유료) | Anthropic API 키를 설정에 넣는다 |
 | Groq (무료 한도) | Groq API 키를 설정에 넣는다. 같은 키로 받아쓰기(Groq Whisper)도 쓴다 |
-| Ollama Qwen (PC 로컬) | [Ollama](https://ollama.com)를 설치해 켜 두고 `ollama pull qwen3:8b`. 키는 필요 없다 |
+| Ollama Qwen (PC 로컬) | [Ollama](https://ollama.com)를 설치한다. 켜기와 모델(`qwen3:8b`, 약 5.2GB) 받기는 설정 화면의 '로컬 모델' 칸에서 한다. 키는 필요 없다 |
 
 - 키는 `%APPDATA%\LectureNoteAgent\settings.json`에만 저장된다. 강의 폴더와 다른 곳이고, 에이전트는 이 파일을 읽을 수 없다.
 - 설정이 비어 있으면 환경 변수 `ANTHROPIC_API_KEY`·`GROQ_API_KEY`를 읽는다. 명령줄에서는 `python -m lecture_note_agent.cli set-key claude`로 넣는다(입력이 화면에 보이지 않는다).
-- Ollama는 문맥 길이가 기본값(4096)이면 긴 입력의 앞부분이 잘린다. 환경 변수 `OLLAMA_CONTEXT_LENGTH=32768`을 주고 켠다.
+- Ollama는 문맥 길이가 기본값(4096)이면 긴 입력의 앞부분이 잘린다. 앱의 [켜기]는 `OLLAMA_CONTEXT_LENGTH=32768`을 주고 켠다. 직접 켤 때도 이 환경 변수를 준다.
 - 받아쓰기 '내 PC에서 (Whisper)'는 처음 쓸 때 모델(`large-v3-turbo`)을 인터넷으로 내려받는다. NVIDIA GPU가 있으면 **GPU로**, 없으면 CPU로 받아쓴다. 진행 화면의 '진행' 줄에 어느 쪽인지 보인다.
-- GPU에 필요한 CUDA 라이브러리(cuBLAS·cuDNN)는 설치 파일에 넣지 않았다. GPU가 있는 PC에서 처음 받아쓸 때 앱이 NVIDIA 배포처에서 받아(약 1.2GB, 풀면 약 1.7GB) `%LOCALAPPDATA%\LectureNoteAgent\cuda\`에 두고 다음부터 그대로 쓴다. 받지 못하면 CPU로 받아쓴다.
+- GPU에 필요한 CUDA 라이브러리(cuBLAS·cuDNN)는 설치 파일에 넣지 않았다. GPU가 있는 PC에서는 넣기 화면의 [라이브러리 받기](또는 설정의 '받아쓰기 GPU 가속')로 앱이 NVIDIA 배포처에서 받아(약 1.2GB, 풀면 약 1.7GB) `%LOCALAPPDATA%\LectureNoteAgent\cuda\`에 두고 다음부터 그대로 쓴다. 받지 못하면 CPU로 받아쓴다.
 - 2시간 22분짜리 녹음이 GPU(RTX 4090)로 약 2분 15초(처음 한 번 라이브러리 받기는 따로 1분 남짓), CPU로 약 34분 걸렸다. GPU가 없는 PC에서 빨리 하려면 받아쓰기를 '인터넷으로 (Groq)'로 고른다.
 
 ### 4. 넣는 것과 나오는 것
 
-1. **넣기**: 녹음 파일(m4a·mp3·wav 등)을 고르고, 강의 PDF가 있으면 함께 고른다. 강의 이름을 적고 모델을 고른 뒤 [노트 만들기].
-2. **진행**: 에이전트가 지금 쓰는 도구와 쓴 순서가 보인다. 같은 이름의 노트가 이미 있으면 덮어쓸지 먼저 묻는다.
+1. **넣기**: 녹음 파일(m4a·mp3·wav 등)과 강의 PDF를 고르거나 창에 끌어다 놓는다(PDF는 없어도 된다). 강의 이름을 적고, 모델과 받아쓰기(내 PC GPU · 내 PC CPU · 인터넷)를 고른 뒤 [노트 만들기].
+2. **진행**: 에이전트가 지금 쓰는 도구와 쓴 순서, 받아쓰기가 GPU인지 CPU인지가 보인다. 같은 이름의 노트가 이미 있으면 덮어쓸지 먼저 묻는다.
 3. **노트·문제**: 노트를 읽고, 쪽수를 누르면 그 PDF 쪽이 옆에 뜬다. 예상 문제에 답을 쓰면 채점한다.
 
-결과는 `문서\LectureNoteAgent\<강의 이름>\`에 생긴다. 에이전트가 읽고 쓸 수 있는 곳은 이 폴더 하나다.
+결과는 `<저장 위치>\<강의 이름>\`에 생긴다. 저장 위치는 처음에 `문서\LectureNoteAgent`이고 넣기 화면에서 바꿀 수 있다. 같은 이름 폴더가 이미 있으면 덮어쓰지 않고 `강의_01 (2)`처럼 새 폴더를 만든다. 에이전트가 읽고 쓸 수 있는 곳은 이 폴더 하나다.
 
 | 파일 | 내용 |
 |---|---|
-| `전사.txt` | 시각이 붙은 받아쓰기. 다음에 같은 강의를 다른 모델로 돌릴 때 다시 받아쓰지 않는다 |
+| `전사.txt` | 시각이 붙은 받아쓰기. 같은 강의를 다른 모델로 다시 돌릴 때 녹음을 넣지 않고 같은 강의 이름을 적으면 이 파일을 써서 다시 받아쓰지 않는다 |
 | `노트_<모델>.md` | 한눈에 요약 · 개념 정리(PDF 쪽수, 받아쓰기 시각) · 교수님 강조 · 시간순 흐름 |
 | `노트_<모델>.html` | 같은 노트를 브라우저로 읽고 인쇄하는 한 장. [html로 열기]로 연다 |
 | `문제_<모델>.json` | 예상 문제 10개 이하와 정답·채점 기준·근거 쪽 |

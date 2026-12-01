@@ -2,8 +2,10 @@
 
 import hashlib
 import io
+import os
 import re
 import sys
+import time
 import types
 import zipfile
 from types import SimpleNamespace as NS
@@ -79,20 +81,65 @@ def test_short_download_is_rejected(fake_redist, monkeypatch):
     assert not gpu.libs_dir().exists()
 
 
-def test_cancel_while_downloading(fake_redist):
+def test_cancel_while_downloading(fake_redist, monkeypatch):
+    """받는 도중(첫 조각을 받은 뒤) 중지 — 풀기 전에 멈추고 받던 것은 남기지 않는다."""
+    monkeypatch.setattr(gpu, "_MB", 1000)  # 가짜 zip 이 여러 조각으로 오게
+    asked = []
+    reads = []
+
+    def opener(url, timeout):
+        body = io.BytesIO(fake_redist.blobs[url])
+        real_read = body.read
+        body.read = lambda n: reads.append(n) or real_read(n)
+        return body
+
+    def cancelled():
+        asked.append(1)
+        return len(asked) > 1
     with pytest.raises(gpu.Cancelled):
-        gpu.ensure_libs(lambda s: None, lambda: True, fake_redist.opener)
+        gpu.ensure_libs(lambda s: None, cancelled, opener)
+    assert len(reads) == 2  # 두 번째 조각에서 멈춤 — 끝까지 읽지 않음
     assert not gpu.libs_dir().exists() and not list(gpu.libs_dir().parent.glob("*.part-*"))
+
+
+def test_broken_zip_and_missing_dll_are_errors(fake_redist, monkeypatch):
+    a = fake_redist.packages[0]
+    bad = b"not a zip" * 10
+    monkeypatch.setattr(gpu, "PACKAGES", (gpu.Package(a.name, a.url, len(bad), hashlib.sha256(bad).hexdigest(), a.dlls),))
+    with pytest.raises(gpu.GpuLibError, match="풀 수 없음"):
+        gpu.ensure_libs(lambda s: None, lambda: False, lambda u, timeout: io.BytesIO(bad))
+    monkeypatch.setattr(gpu, "PACKAGES", (gpu.Package(a.name, a.url, a.size, a.sha256, ("없는.dll",)),))
+    with pytest.raises(gpu.GpuLibError, match="없는.dll"):
+        gpu.ensure_libs(lambda s: None, lambda: False, fake_redist.opener)
+    assert not gpu.libs_dir().exists()
+
+
+def test_progress_bytes_and_remove(fake_redist):
+    seen = []
+    gpu.ensure_libs(lambda s: None, lambda: False, fake_redist.opener, on_bytes=lambda got, total: seen.append((got, total)))
+    total = sum(p.size for p in fake_redist.packages)
+    assert seen[-1] == (total, total) and seen[0][0] < total
+    assert gpu.installed_size() > 0
+    gpu.remove_libs()
+    assert not gpu.libs_dir().exists() and gpu.installed_size() == 0
 
 
 def test_half_done_folders_are_not_trusted(fake_redist):
     target = gpu.libs_dir()
     target.mkdir(parents=True)
     (target / "liba.dll").write_bytes(b"half")  # 표시 파일 없이 남은 폴더 — 풀다가 꺼진 것
-    stale = target.parent / f"{target.name}.part-999"
+    stale = target.parent / f"{target.name}.part-999"  # 한 시간 넘게 그대로인 것 = 받다 꺼진 것
     stale.mkdir()
+    old = time.time() - 2 * 3600
+    os.utime(stale, (old, old))
+    busy = target.parent / f"{target.name}.part-998"  # 다른 프로세스가 지금 받는 중
+    busy.mkdir()
+    (busy / "a.zip").write_bytes(b"...")
+    other_version = target.parent / "cublas12.0.0-cudnn9.0.0"  # 판을 올리기 전의 옛 폴더
+    other_version.mkdir()
     gpu.ensure_libs(lambda s: None, lambda: False, fake_redist.opener)
     assert (target / "liba.dll").read_bytes() == b"A" * 3000 and not stale.exists()
+    assert busy.exists() and not other_version.exists()
     # 표시 파일이 있어도 DLL 이 빠졌으면(사용자가 지웠거나 목록이 늘었으면) 다시 받는다
     (target / "libb.dll").unlink()
     gpu.ensure_libs(lambda s: None, lambda: False, fake_redist.opener)
@@ -113,7 +160,8 @@ def test_choose_device(monkeypatch):
     monkeypatch.setattr(gpu, "_WINDOWS", True)
     monkeypatch.setattr(gpu, "ensure_libs", lambda *a: pytest.fail("GPU 가 없으면 받지 않는다"))
     monkeypatch.setattr(gpu, "probe_gpu", lambda: ("", "NVIDIA GPU 를 찾지 못함"))
-    assert gpu.choose(lambda s: None, lambda: False) == gpu.Choice(("cpu",), "CPU — NVIDIA GPU 를 찾지 못함")
+    assert gpu.choose(lambda s: None, lambda: False) == gpu.Choice(("cpu",), "CPU — NVIDIA GPU 를 찾지 못함",
+                                                                    reason="nogpu")
 
     monkeypatch.setattr(gpu, "probe_gpu", lambda: ("NVIDIA GeForce RTX 4090", ""))
 
@@ -126,7 +174,8 @@ def test_choose_device(monkeypatch):
     loaded = []
     monkeypatch.setattr(gpu, "ensure_libs", lambda *a: "폴더")
     monkeypatch.setattr(gpu, "load_libs", loaded.append)
-    assert gpu.choose(lambda s: None, lambda: False) == gpu.Choice(("cuda", "cpu"), "GPU (NVIDIA GeForce RTX 4090)")
+    assert gpu.choose(lambda s: None, lambda: False) == gpu.Choice(("cuda", "cpu"), "GPU (NVIDIA GeForce RTX 4090)",
+                                                                    name="NVIDIA GeForce RTX 4090")
     assert loaded == ["폴더"]
 
 
@@ -158,15 +207,23 @@ def fake_whisper(tmp_path, monkeypatch):
 
 def test_transcribe_reports_the_device_it_uses(fake_whisper, monkeypatch):
     lines = []
-    monkeypatch.setattr(gpu, "choose", lambda on_status, cancelled: gpu.Choice(("cpu",), "CPU — NVIDIA GPU 를 찾지 못함"))
+    monkeypatch.setattr(gpu, "choose", lambda on_status, cancelled: gpu.Choice(
+        ("cpu",), "CPU — NVIDIA GPU 를 찾지 못함", reason="nogpu"))
     stt.transcribe_local(fake_whisper.audio, "small", lambda f: None, lambda: False, lines.append)
-    assert fake_whisper.used == ["cpu"] and lines == ["CPU — NVIDIA GPU 를 찾지 못함"]
+    assert fake_whisper.used == ["cpu"] and lines == [stt.Device("cpu", "CPU — NVIDIA GPU 를 찾지 못함", "", "nogpu")]
 
     lines.clear()
     fake_whisper.used.clear()
-    monkeypatch.setattr(gpu, "choose", lambda on_status, cancelled: gpu.Choice(("cuda", "cpu"), "GPU (RTX)"))
+    monkeypatch.setattr(gpu, "choose", lambda on_status, cancelled: gpu.Choice(("cuda", "cpu"), "GPU (RTX)", name="RTX"))
     stt.transcribe_local(fake_whisper.audio, "small", lambda f: None, lambda: False, lines.append)
-    assert fake_whisper.used == ["cuda"] and lines == ["GPU (RTX)"]
+    assert fake_whisper.used == ["cuda"] and [(d.kind, d.name, str(d)) for d in lines] == [("gpu", "RTX", "GPU (RTX)")]
+
+    # 사용자가 CPU 를 고르면 GPU 를 살피지도 받지도 않는다
+    lines.clear()
+    fake_whisper.used.clear()
+    monkeypatch.setattr(gpu, "choose", lambda *a: pytest.fail("CPU 를 골랐는데 GPU 를 살핌"))
+    stt.transcribe_local(fake_whisper.audio, "small", lambda f: None, lambda: False, lines.append, cpu_only=True)
+    assert fake_whisper.used == ["cpu"] and [(d.kind, d.reason) for d in lines] == [("cpu", "chosen")]
 
 
 def test_cancel_during_library_download_stops_the_transcription(fake_whisper, monkeypatch):

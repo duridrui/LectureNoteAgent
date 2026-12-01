@@ -13,6 +13,7 @@ from __future__ import annotations
 import io
 import wave
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,25 @@ from .transcript import Segment
 
 ProgressFn = Callable[[float], None]  # 0.0~1.0
 CancelFn = Callable[[], bool]
-DeviceFn = Callable[[str], None]  # 받아쓰는 장치와 그 준비 상황 한 줄("GPU (…)", "CPU — 이유", 내려받는 중 …)
+
+
+@dataclass(frozen=True)
+class Device:
+    """받아쓰는 장치와 그 준비 상황. text 는 사람이 읽는 한 줄("GPU (…)", "CPU — 이유", 내려받는 중 …).
+
+    kind: "gpu" | "cpu" | "download"(GPU 라이브러리를 받는 중)
+    reason(CPU 일 때): "chosen"(사용자가 고름) | "nogpu"(GPU·드라이버 없음) | "nolib"(라이브러리를 못 받았거나 GPU 로 실패)
+    """
+    kind: str
+    text: str
+    name: str = ""
+    reason: str = ""
+
+    def __str__(self) -> str:
+        return self.text
+
+
+DeviceFn = Callable[[Device], None]
 
 AUDIO_EXTS = {".m4a", ".mp3", ".wav", ".flac", ".ogg", ".webm", ".mp4", ".aac", ".wma"}
 _RATE = 16000
@@ -146,7 +165,8 @@ def transcribe_groq(path: Path, api_key: str, model: str, on_progress: ProgressF
 
 
 def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cancelled: CancelFn,
-                     on_device: DeviceFn = lambda text: None) -> list[Segment]:
+                     on_device: DeviceFn = lambda dev: None, cpu_only: bool = False) -> list[Segment]:
+    """cpu_only: 사용자가 CPU 를 고른 경우 — GPU 를 살피지도, 라이브러리를 받지도 않는다."""
     try:
         from faster_whisper import WhisperModel
     except ImportError as e:
@@ -155,11 +175,14 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
     samples = decode_samples(path)
     if len(samples) < _RATE:
         raise SttError(f"녹음이 너무 짧거나 소리가 없습니다: {path.name}")
-    try:
-        choice = gpu.choose(on_device, cancelled)
-    except gpu.Cancelled as e:
-        raise Cancelled() from e
-    on_device(choice.note)
+    if cpu_only:
+        choice = gpu.Choice(("cpu",), "CPU", reason="chosen")
+    else:
+        try:
+            choice = gpu.choose(lambda text: on_device(Device("download", text)), cancelled)
+        except gpu.Cancelled as e:
+            raise Cancelled() from e
+    on_device(Device("gpu" if choice.devices[0] == "cuda" else "cpu", choice.note, choice.name, choice.reason))
     if choice.devices[0] == "cuda":
         try:
             return _transcribe_with(WhisperModel, model_name, "cuda", samples, on_progress, cancelled)
@@ -169,7 +192,8 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
             # GPU 로 못 한 경우. CUDA 라이브러리(cuBLAS·cuDNN)가 없거나 맞지 않으면 모델을 만들 때가 아니라
             # 받아쓰기를 시작할 때 실패하기도 해서, 어느 쪽이든 CPU 로 처음부터 다시 한다.
             on_progress(0.0)
-            on_device(f"CPU — GPU 로 받아쓰지 못함: {type(e).__name__}: {str(e)[:120]}")
+            on_device(Device("cpu", f"CPU — GPU 로 받아쓰지 못함: {type(e).__name__}: {str(e)[:120]}",
+                             reason="nolib"))
     try:
         return _transcribe_with(WhisperModel, model_name, "cpu", samples, on_progress, cancelled)
     except (Cancelled, SttError):

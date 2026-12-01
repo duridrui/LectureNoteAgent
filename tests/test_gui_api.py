@@ -25,7 +25,9 @@ def env(tmp_path):
     api = Api(settings_file=tmp_path / "cfg" / "settings.json", root=tmp_path / "강의들",
               pick=lambda kind: picks.get(kind), environ={}, probe_ollama=lambda url: True,
               has_local_whisper=lambda: True, audio_duration=lambda p: 3725.0,
-              open_store=LocalFolderStore, files_problem=lambda: "")  # 파일 도구는 Node 없이 도는 판으로
+              open_store=LocalFolderStore, files_problem=lambda: "",  # 파일 도구는 Node 없이 도는 판으로
+              ollama_exe=lambda: None, ollama_has_model=lambda url, model, running: True,
+              gpu_probe=lambda: ("", "GPU 없음"))
     return api, tmp_path, audio, picks
 
 
@@ -285,14 +287,22 @@ def test_progress_bar_matches_step_count(run_env):
 
 
 def test_stt_device_line_reaches_the_progress_screen(run_env):
-    """받아쓰기가 GPU 인지 CPU 인지는 진행 화면의 '진행' 줄에 붙는다(새 화면 요소 없이)."""
+    """받아쓰기가 GPU 인지 CPU 인지 — 진행 화면 제목 아래 한 줄(CPU 면 이유, 라이브러리가 없으면 설정 링크)."""
+    from lecture_note_agent.stt import Device
     api, folder = run_env
     api._job = {"model": "ollama", "label": "Ollama Qwen", "transcribe": True, "stt": 0.25, "stt_device": "",
                 "split": False, "sections": [0, 0], "merged": False, "saved": False}
-    api._on_stt_device("GPU (NVIDIA GeForce RTX 4090)")
-    assert api._progress()["stt_device"] == "GPU (NVIDIA GeForce RTX 4090)"
+    api._on_stt_device(Device("gpu", "GPU (NVIDIA GeForce RTX 4090)", "NVIDIA GeForce RTX 4090"))
+    p = api._progress()
+    assert p["stt_device"] == "GPU (NVIDIA GeForce RTX 4090)"
+    assert p["stt_line"]["text"] == "받아쓰기: GPU 사용 · NVIDIA GeForce RTX 4090" and p["stt_line"]["short"] == "whisper · GPU"
+    api._on_stt_device(Device("cpu", "CPU — 라이브러리 못 받음", reason="nolib"))
+    line = api._progress()["stt_line"]
+    assert line["text"] == "받아쓰기: CPU 사용 · 가속 라이브러리가 없어 느려요" and line["link"] == "설정에서 받기"
+    api._on_stt_device(Device("cpu", "CPU — GPU 없음", reason="nogpu"))
+    assert api._progress()["stt_line"]["text"] == "받아쓰기: CPU 사용 · 이 PC에는 GPU가 없어 느려요"
     api._job = None
-    api._on_stt_device("CPU")  # 작업이 끝난 뒤 늦게 온 알림은 버린다
+    api._on_stt_device(Device("cpu", "CPU"))  # 작업이 끝난 뒤 늦게 온 알림은 버린다
 
 
 def wait_ask(api, timeout=5.0):

@@ -48,19 +48,46 @@ def main() -> int:
         chosen = window.create_file_dialog(webview.FileDialog.OPEN, file_types=FILE_TYPES[kind])
         return str(chosen[0]) if chosen else None
 
+    def pick_dir(current: str) -> str | None:
+        window = holder["window"]
+        chosen = window.create_file_dialog(webview.FileDialog.FOLDER, directory=current)
+        return str(chosen[0]) if chosen else None
+
     try:
         screen = webview.screens[0]
         width, height = window_size(int(screen.width), int(screen.height))
     except Exception:  # 모니터 크기를 못 읽으면 시안 크기로
         width, height = DESIGN_SIZE
-    api = Api(pick=pick)
-    holder["window"] = webview.create_window(
+    api = Api(pick=pick, pick_dir=pick_dir)
+    window = webview.create_window(
         "LectureNote Agent", url=str(UI_INDEX), js_api=api,
         width=width, height=height, min_size=MIN_SIZE, resizable=True,
         background_color=WIN_BG, text_select=True, zoomable=True,
     )
-    webview.start(debug="--debug" in sys.argv)
+    holder["window"] = window
+    webview.start(lambda: bind_drop(window, api), debug="--debug" in sys.argv)
     return 0
+
+
+def bind_drop(window: object, api: Api) -> None:
+    """창에 놓은 파일의 전체 경로를 받는다.
+
+    브라우저 쪽(JS)은 보안 때문에 놓은 파일의 경로를 알 수 없다. pywebview 는 파이썬에 drop 처리기가 있을 때만
+    WebView2 가 넘긴 전체 경로를 event 의 files[].pywebviewFullPath 로 채워 준다. 그래서 놓기는 파이썬이 받아
+    녹음·PDF 로 가른 뒤(Api.drop_files) 화면의 onDropped 를 부른다. 끌어 오는 동안의 모양은 화면(JS)이 맡는다.
+    """
+    import json
+
+    from webview.dom import DOMEventHandler
+
+    def on_drop(event: dict) -> None:
+        files = (event.get("dataTransfer") or {}).get("files") or []
+        paths = [f["pywebviewFullPath"] for f in files if isinstance(f, dict) and f.get("pywebviewFullPath")]
+        result = api.drop_files(paths)
+        window.evaluate_js(f"window.onDropped && window.onDropped({json.dumps(result, ensure_ascii=False)})")  # type: ignore[attr-defined]
+
+    # 기본 동작(파일을 창에서 열기)은 막고, 화면 쪽 dragleave 처리를 위해 퍼지는 것은 막지 않는다
+    window.dom.document.events.drop += DOMEventHandler(on_drop, True, False)  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":

@@ -40,7 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--audio", type=Path, help="녹음 파일(없으면 강의 폴더의 전사.txt 사용)")
     r.add_argument("--pdf", type=Path, help="강의 PDF(선택)")
     r.add_argument("--model", choices=list(MODEL_LABELS), help="설정의 모델 대신")
-    r.add_argument("--stt", choices=["local", "groq"], help="설정의 받아쓰기 방식 대신")
+    r.add_argument("--stt", choices=["local", "gpu", "cpu", "groq"],
+                   help="설정의 받아쓰기 방식 대신 (local = GPU 가 되면 GPU, 아니면 CPU)")
     r.add_argument("--root", type=Path, help="강의 폴더들의 위치(기본 문서\\LectureNoteAgent)")
     r.add_argument("--max-calls", type=int, default=MAX_TOOL_CALLS, help="도구 호출 한도")
     r.add_argument("--files", choices=["mcp", "local"], default="mcp",
@@ -113,7 +114,8 @@ def _run_with(args: argparse.Namespace, settings: Settings, client: Any, store: 
         tool = f"{e.tool} " if e.tool else ""
         print(f"[{time.monotonic() - t0:6.0f}s #{e.calls:02d}] {_ICON.get(e.kind, e.kind)} {tool}{detail}", flush=True)
 
-    def device(text: str) -> None:  # 같은 줄은 한 번만(내려받는 중에는 8MB 마다 바뀐다)
+    def device(dev: Any) -> None:  # stt.Device — 같은 줄은 한 번만(내려받는 중에는 8MB 마다 바뀐다)
+        text = str(dev)
         if text != shown["device"]:
             shown["device"] = text
             print(f"    받아쓰기 장치: {text}", flush=True)
