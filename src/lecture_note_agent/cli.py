@@ -96,7 +96,7 @@ def _run(args: argparse.Namespace) -> int:
 
 def _run_with(args: argparse.Namespace, settings: Settings, client: Any, store: FolderStore) -> int:
 
-    shown = {"stt": -1}
+    shown: dict[str, Any] = {"stt": -1, "device": ""}
 
     def progress(what: str, frac: float) -> None:
         step = int(frac * 10)
@@ -113,7 +113,13 @@ def _run_with(args: argparse.Namespace, settings: Settings, client: Any, store: 
         tool = f"{e.tool} " if e.tool else ""
         print(f"[{time.monotonic() - t0:6.0f}s #{e.calls:02d}] {_ICON.get(e.kind, e.kind)} {tool}{detail}", flush=True)
 
-    job = LectureJob(args.title, store, client, settings, audio=args.audio, pdf=args.pdf, on_progress=progress)
+    def device(text: str) -> None:  # 같은 줄은 한 번만(내려받는 중에는 8MB 마다 바뀐다)
+        if text != shown["device"]:
+            shown["device"] = text
+            print(f"    받아쓰기 장치: {text}", flush=True)
+
+    job = LectureJob(args.title, store, client, settings, audio=args.audio, pdf=args.pdf, on_progress=progress,
+                     on_device=device)
     files = "filesystem MCP 서버" if args.files == "mcp" else "파이썬 입출력"
     print(f"강의 폴더: {store.root} ({files})\n모델: {client.label} · 받아쓰기: {settings.stt}", flush=True)
     try:

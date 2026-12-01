@@ -70,6 +70,20 @@ def config_dir() -> Path:
     return base / APP_NAME
 
 
+def cache_dir() -> Path:
+    """다시 받을 수 있는 큰 파일(GPU 라이브러리 등)을 두는 곳. 사용자 자료가 아니므로 설정과 따로 둔다.
+
+    Windows 는 다른 PC 로 옮겨 다니지 않는 %LOCALAPPDATA% 를 쓴다(%APPDATA% 는 로밍 대상이라 큰 파일을 두지 않는다).
+    """
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / APP_NAME
+
+
 def safe_folder_name(name: str) -> str:
     """사용자가 적은 강의 이름을 Windows 에서도 안전한 폴더 이름으로 바꾼다.
 

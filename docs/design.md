@@ -31,7 +31,11 @@
 
 - 녹음 → 시각이 붙은 전사문. PC 로컬 Whisper(faster-whisper)와 Groq Whisper API 중 설정에서 고른다.
 - 결과는 강의 폴더의 `전사.txt`에 남겨 다음 실행 때 다시 받아쓰지 않는다.
-- 로컬 Whisper는 GPU 라이브러리(CUDA의 cuBLAS·cuDNN)가 PC에 있으면 GPU로, 없으면 CPU로 받아쓴다. CPU는 느리다(2시간 22분 녹음에 약 34분).
+- 로컬 Whisper는 NVIDIA GPU가 있으면 GPU로, 없으면 CPU로 받아쓴다. CPU는 느리다(2시간 22분 녹음에 약 34분).
+  GPU에 필요한 CUDA 라이브러리(cuBLAS 12·cuDNN 9)는 설치 파일에 넣지 않고, GPU가 있는 PC에서 처음 로컬 받아쓰기를 할 때
+  앱이 NVIDIA 공식 배포처에서 판을 고정한 묶음을 받아 크기·SHA256을 확인한 뒤 `%LOCALAPPDATA%\LectureNoteAgent\cuda\`에 풀어 둔다(약 1.2GB 받기, 풀면 약 1.7GB, 5.5).
+  다음부터는 받지 않는다. GPU가 없거나, 드라이버가 CUDA 12보다 오래됐거나, 받기·확인·풀기에 실패하면 CPU로 받아쓰고 다음 실행 때 다시 받는다.
+- 진행 화면의 '진행' 줄에 지금 GPU인지 CPU인지(CPU면 그 이유, 받는 중이면 받은 양)를 한 줄로 보인다.
 - 말소리 구간만 골라 받아쓰는 기능(VAD)은 쓰지 않는다. 작게 녹음된 강의에서 말소리를 소리 없는 구간으로 보고 통째로 버리는 일이 있었다.
 
 ### 2.4 PDF 읽기 도구
@@ -76,9 +80,9 @@
 - PyInstaller로 묶고 Inno Setup 설치 마법사로 배포한다(설치·제어판 등록·제거·바로가기).
 - 사용자 PC에 Python이나 Node.js를 따로 설치하라고 요구하지 않는다(5.3).
   설치 파일에 파이썬 실행 환경, 휴대용 Node.js와 filesystem MCP 서버, 로컬 받아쓰기(faster-whisper)를 함께 넣는다.
-  GPU용 CUDA 라이브러리는 크기 때문에 넣지 않으며, 없으면 CPU로 받아쓴다. Whisper 모델은 처음 쓸 때 내려받는다.
+  GPU용 CUDA 라이브러리는 크기 때문에 넣지 않고, GPU가 있는 PC에서 처음 쓸 때 앱이 받아 둔다(2.3, 5.5). Whisper 모델도 처음 쓸 때 내려받는다.
 - 관리자 권한 없이 사용자별로 설치한다(`%LOCALAPPDATA%\Programs\LectureNoteAgent`). 시작 메뉴 바로가기를 만들고, 바탕화면 바로가기는 고를 수 있다.
-- 제거하면 설치한 파일·바로가기·제어판 등록만 지운다. 사용자 자료(`문서\LectureNoteAgent`의 강의 폴더, `%APPDATA%\LectureNoteAgent\settings.json`)는 남긴다.
+- 제거하면 설치한 파일·바로가기·제어판 등록과 앱이 받아 둔 GPU 라이브러리만 지운다. 사용자 자료(`문서\LectureNoteAgent`의 강의 폴더, `%APPDATA%\LectureNoteAgent\settings.json`)는 남긴다.
 - 설치 파일은 `installer\build.ps1` 하나로 만든다(Node.js 받기·해시 확인 → MCP 서버 받기 → PyInstaller → Inno Setup).
 
 ### 2.10 에이전트 루프
@@ -163,6 +167,15 @@
 - 문제: 문제·종류·보기(객관식)·정답·채점 기준·근거 쪽. 10문제 이하(보통 객관식 4·단답형 2·서술형 4).
   앱이 저장 전에 개수·빈 칸·보기·없는 쪽을 검사하고, 문제 수와 종류별 수는 모델의 말이 아니라 앱이 저장한 문제에서 센다.
 
+### 5.5 GPU 라이브러리는 설치 파일에 넣지 않고 처음 쓸 때 받는다
+
+- 로컬 받아쓰기를 GPU로 돌리려면 CUDA의 cuBLAS·cuDNN이 필요하다. 풀면 1.7GB가 넘어 설치 파일(약 110MB)에 넣으면 열 배 넘게 커진다.
+  GPU가 없는 PC에서는 쓰지도 않는다. 그래서 GPU가 있는 PC에서만, 처음 로컬 받아쓰기를 할 때 앱이 받는다.
+- 받는 곳은 NVIDIA 공식 배포처(`developer.download.nvidia.com`)이고, 판(cuBLAS 12.9.1, cuDNN 9.10.2)과 크기·SHA256을 코드에 고정해 받은 파일을 확인한다.
+  cuDNN 판은 CTranslate2 휠에 든 `cudnn64_9.dll`과 같아야 해서 CTranslate2 판(4.9.1)도 함께 고정한다.
+- 사용자가 따로 CUDA를 설치하지 않아도 되고, PC에 이미 깔린 CUDA 판에 기대지 않는다. 받기에 실패해도 CPU로 받아쓰므로 노트 만들기가 멈추지 않는다.
+- 받은 라이브러리는 사용자 자료가 아니라 다시 받을 수 있는 파일이라 `%LOCALAPPDATA%`에 두고, 앱을 제거할 때 함께 지운다.
+
 ## 6. 권한 최소화 (꼭 필요한 권한만)
 
 - **폴더 하나**: filesystem MCP 서버를 띄울 때 허용 폴더를 `문서\LectureNoteAgent\<강의 이름>` 하나로만 준다. 그 밖의 경로는 서버가 거부한다.
@@ -191,6 +204,7 @@ LectureNoteAgent/
 │  ├─ agent/                 에이전트 루프·프롬프트·강의 도구
 │  ├─ llm/                   LLM 연결 (claude · groq · ollama, 같은 인터페이스)
 │  ├─ stt.py · pdf.py        받아쓰기 · PDF 읽기
+│  ├─ gpu.py                 로컬 받아쓰기용 GPU 확인 · CUDA 라이브러리 받기
 │  ├─ store.py               강의 폴더 읽기·쓰기 규칙 (MCP 판 · 파이썬 입출력 판)
 │  ├─ mcp_files.py           filesystem MCP 서버 띄우기·부르기
 │  ├─ note_html.py           html 노트 한 장 만들기 (2.12)
@@ -224,6 +238,7 @@ LectureNoteAgent/
 | PDF를 안 넣음 | PDF 도구 없이 노트만, 쪽수 대조 생략을 노트에 적는다 |
 | PDF에 글자가 없음(스캔본) | PDF 읽기 도구를 LLM에게 보여 주지 않고, 작업 안내에 '읽을 글자가 없어 쪽수 대조를 생략'이라고 적는다. OCR은 범위 밖 |
 | 녹음이 길거나 큼 | Groq는 파일 크기 상한(25MB)이 있어 잘라서 보낸다. 로컬 Whisper는 상한 없음 |
+| 로컬 받아쓰기에 GPU를 못 씀 | GPU·드라이버가 없거나 CUDA 라이브러리를 받지 못하면 CPU로 받아쓰고 그 이유를 진행 화면에 보인다. 받던 파일은 지우고 다음 실행 때 다시 받는다 |
 | 전사문이 LLM 문맥보다 김 | 10분 구간으로 나눠 정리한 뒤 합친다(5.2) |
 | API 키 없음 / 틀림 | 시작 전에 확인하고 설정 화면으로 안내한다 |
 | Ollama가 안 켜져 있음 | 시작 전에 연결을 확인하고 알린다 |

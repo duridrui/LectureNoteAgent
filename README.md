@@ -78,8 +78,9 @@ py -3.12 -m venv .venv
 - 키는 `%APPDATA%\LectureNoteAgent\settings.json`에만 저장된다. 강의 폴더와 다른 곳이고, 에이전트는 이 파일을 읽을 수 없다.
 - 설정이 비어 있으면 환경 변수 `ANTHROPIC_API_KEY`·`GROQ_API_KEY`를 읽는다. 명령줄에서는 `python -m lecture_note_agent.cli set-key claude`로 넣는다(입력이 화면에 보이지 않는다).
 - Ollama는 문맥 길이가 기본값(4096)이면 긴 입력의 앞부분이 잘린다. 환경 변수 `OLLAMA_CONTEXT_LENGTH=32768`을 주고 켠다.
-- 받아쓰기 '내 PC에서 (Whisper)'는 처음 쓸 때 모델(`large-v3-turbo`)을 인터넷으로 내려받는다. CUDA 라이브러리(cuBLAS·cuDNN)가 PC에 있으면 GPU로, 없으면 **CPU로** 받아쓴다. 설치 파일에는 CUDA 라이브러리를 넣지 않았으므로 보통은 CPU다.
-- CPU 받아쓰기는 오래 걸린다. 2시간 22분짜리 녹음이 약 34분 걸렸다(아래 실행 결과). 빨리 하려면 받아쓰기를 '인터넷으로 (Groq)'로 고른다.
+- 받아쓰기 '내 PC에서 (Whisper)'는 처음 쓸 때 모델(`large-v3-turbo`)을 인터넷으로 내려받는다. NVIDIA GPU가 있으면 **GPU로**, 없으면 CPU로 받아쓴다. 진행 화면의 '진행' 줄에 어느 쪽인지 보인다.
+- GPU에 필요한 CUDA 라이브러리(cuBLAS·cuDNN)는 설치 파일에 넣지 않았다. GPU가 있는 PC에서 처음 받아쓸 때 앱이 NVIDIA 배포처에서 받아(약 1.2GB, 풀면 약 1.7GB) `%LOCALAPPDATA%\LectureNoteAgent\cuda\`에 두고 다음부터 그대로 쓴다. 받지 못하면 CPU로 받아쓴다.
+- 2시간 22분짜리 녹음이 GPU(RTX 4090)로 약 2분 15초(처음 한 번 라이브러리 받기는 따로 1분 남짓), CPU로 약 34분 걸렸다. GPU가 없는 PC에서 빨리 하려면 받아쓰기를 '인터넷으로 (Groq)'로 고른다.
 
 ### 4. 넣는 것과 나오는 것
 
@@ -143,6 +144,7 @@ py -3.12 -m venv .venv
 | [@modelcontextprotocol/server-filesystem](https://github.com/modelcontextprotocol/servers) 2.4.1 | 파일 도구(MCP 서버) | MIT·Apache-2.0 ([저장소 LICENSE](https://github.com/modelcontextprotocol/servers/blob/main/LICENSE) — MIT에서 Apache-2.0으로 옮겨 가는 중) |
 | [Node.js](https://nodejs.org) 24 | MCP 서버 실행(설치 파일에 함께 넣음) | MIT와 그 안에 든 구성 요소의 라이선스(동봉한 LICENSE) |
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) 1.2 · [CTranslate2](https://github.com/OpenNMT/CTranslate2) 4.9 | 로컬 받아쓰기 | MIT |
+| NVIDIA [cuBLAS](https://developer.nvidia.com/cublas) 12.9 · [cuDNN](https://developer.nvidia.com/cudnn) 9.10 | 로컬 받아쓰기를 GPU로(설치 파일에 넣지 않고 앱이 NVIDIA 배포처에서 받음) | NVIDIA 소프트웨어 라이선스(받은 폴더의 LICENSE 파일) |
 | [PyAV](https://github.com/PyAV-Org/PyAV) 19 (FFmpeg 포함) | 녹음 풀기·자르기 | BSD-3-Clause (함께 든 FFmpeg는 libx264·libx265를 포함한 GPL 빌드) |
 | [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) 5.15 (PDFium 포함) | PDF 글자 읽기·쪽 그림 | BSD-3-Clause 또는 Apache-2.0 |
 | [pywebview](https://github.com/r0x0r/pywebview) 6.2 | 화면 창 | BSD-3-Clause |

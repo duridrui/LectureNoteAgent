@@ -277,11 +277,22 @@ def test_cancel_stops_the_agent(run_env):
 def test_progress_bar_matches_step_count(run_env):
     """'n / 4 단계'와 막대가 어긋나지 않게 — 네 단계가 1/4씩, 진행 중인 단계만 그 안에서 조금씩."""
     api, folder = run_env
-    api._job = {"model": "ollama", "label": "Ollama Qwen", "transcribe": False, "stt": 0.0, "split": True,
-                "sections": [9, 10], "merged": False, "saved": False}
+    api._job = {"model": "ollama", "label": "Ollama Qwen", "transcribe": False, "stt": 0.0, "stt_device": "",
+                "split": True, "sections": [9, 10], "merged": False, "saved": False}
     p = api._progress()
     done = sum(x["done"] for x in p["plan"])
     assert done == 1 and done / 4 <= p["frac"] < (done + 1) / 4
+
+
+def test_stt_device_line_reaches_the_progress_screen(run_env):
+    """받아쓰기가 GPU 인지 CPU 인지는 진행 화면의 '진행' 줄에 붙는다(새 화면 요소 없이)."""
+    api, folder = run_env
+    api._job = {"model": "ollama", "label": "Ollama Qwen", "transcribe": True, "stt": 0.25, "stt_device": "",
+                "split": False, "sections": [0, 0], "merged": False, "saved": False}
+    api._on_stt_device("GPU (NVIDIA GeForce RTX 4090)")
+    assert api._progress()["stt_device"] == "GPU (NVIDIA GeForce RTX 4090)"
+    api._job = None
+    api._on_stt_device("CPU")  # 작업이 끝난 뒤 늦게 온 알림은 버린다
 
 
 def wait_ask(api, timeout=5.0):

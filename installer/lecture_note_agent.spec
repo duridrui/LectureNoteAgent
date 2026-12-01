@@ -7,8 +7,8 @@
 - 화면 파일(ui/): app.py 가 자기 모듈 옆 ui/index.html 을 찾으므로 같은 자리(lecture_note_agent/ui)에 둔다.
 - 휴대용 Node.js 와 filesystem MCP 서버(installer/build/node, build.ps1 이 만든다): 앱은 묶음 안
   node/node.exe 와 node/node_modules/… 를 찾는다(mcp_files.bundled_node_dir). 이 배치를 바꾸면 앱도 바꿔야 한다.
-- 로컬 받아쓰기(faster-whisper): 빌드하는 파이썬에 설치돼 있을 때만 넣는다. GPU 용 CUDA DLL 은 넣지 않는다
-  (없으면 앱이 CPU 로 받아쓴다).
+- 로컬 받아쓰기(faster-whisper): 빌드하는 파이썬에 설치돼 있을 때만 넣는다. GPU 용 CUDA DLL(cuBLAS·cuDNN)은 크기
+  때문에 넣지 않는다. GPU 가 있는 PC 에서는 앱이 처음 받아쓸 때 받아 두고(gpu.py), 없으면 CPU 로 받아쓴다.
 """
 import importlib.util
 from pathlib import Path

@@ -54,5 +54,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
-; 제거할 때는 설치한 파일과 바로가기, 제어판 등록만 지운다. [UninstallDelete] 를 두지 않는 것은
-; 사용자가 만든 자료(문서\LectureNoteAgent 의 강의 폴더, %APPDATA%\LectureNoteAgent\settings.json)를 남기기 위해서다.
+; 제거할 때는 설치한 파일과 바로가기, 제어판 등록, 앱이 받아 둔 GPU 라이브러리(다시 받을 수 있는 1.7GB 남짓)만 지운다.
+; 사용자가 만든 자료(문서\LectureNoteAgent 의 강의 폴더, %APPDATA%\LectureNoteAgent\settings.json)는 남긴다.
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\LectureNoteAgent\cuda"
+Type: dirifempty; Name: "{localappdata}\LectureNoteAgent"

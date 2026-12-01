@@ -269,7 +269,7 @@ class Api:
         will_transcribe = req["audio"] is not None and not (folder / TRANSCRIPT_FILE).is_file()
         with self._lock:
             self._job = {"model": model, "label": label,
-                         "transcribe": will_transcribe, "stt": 0.0, "split": False,
+                         "transcribe": will_transcribe, "stt": 0.0, "stt_device": "", "split": False,
                          "sections": [0, 0], "merged": False, "saved": False, "obj": None}
             self._kept = []
         t0 = self._clock()
@@ -291,7 +291,7 @@ class Api:
     def _with_store(self, model: str, label: str, req: dict[str, Any], s: Settings, folder: Path,
                     client: Any, store: FolderStore, t0: float) -> tuple[str, bool]:
         job = LectureJob(req["title"], store, client, s, audio=req["audio"], pdf=req["pdf"],
-                         on_progress=self._on_stt, cancelled=self._cancel.is_set)
+                         on_progress=self._on_stt, cancelled=self._cancel.is_set, on_device=self._on_stt_device)
         with self._lock:
             self._job["obj"] = job
         self._emit("job_start", model=model, label=label,
@@ -350,6 +350,12 @@ class Api:
             if self._job:
                 self._job["stt"] = max(0.0, min(1.0, float(frac)))
 
+    def _on_stt_device(self, text: str) -> None:
+        """받아쓰기가 GPU 인지 CPU 인지(또는 GPU 라이브러리를 받는 중인지) — 진행 화면의 '진행' 줄 뒤에 붙는다."""
+        with self._lock:
+            if self._job:
+                self._job["stt_device"] = str(text)
+
     def _confirm_overwrite(self, rel: str) -> bool:
         """작업 스레드에서 불린다. 화면이 answer_overwrite 로 답할 때까지(또는 중지까지) 기다린다."""
         with self._lock:
@@ -387,7 +393,8 @@ class Api:
             {"name": "예상 문제 만들어 저장", "done": j["saved"]},
         ]
         return {"model": j["model"], "label": j["label"], "frac": round(frac, 3), "plan": plan,
-                "stt": round(j["stt"], 3) if j["transcribe"] and not j["split"] else None}
+                "stt": round(j["stt"], 3) if j["transcribe"] and not j["split"] else None,
+                "stt_device": j["stt_device"]}
 
     # ── 노트·문제 보기 ──────────────────────────────────────────
     def results(self, title: str, model: str) -> dict[str, Any]:

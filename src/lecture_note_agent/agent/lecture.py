@@ -79,6 +79,7 @@ class LectureJob:
     pdf: Path | None = None
     on_progress: ProgressFn = lambda what, frac: None
     cancelled: Callable[[], bool] = lambda: False
+    on_device: Callable[[str], None] = lambda text: None  # 로컬 받아쓰기 장치 한 줄(stt.DeviceFn)
     # 실행 중 상태
     sections: list[Section] = field(default_factory=list)
     section_notes: dict[int, str] = field(default_factory=dict)
@@ -146,7 +147,8 @@ class LectureJob:
                 segs = stt.transcribe_groq(self.audio, self.settings.groq_api_key, self.settings.groq_whisper_model,
                                            progress, self.cancelled)
             else:
-                segs = stt.transcribe_local(self.audio, self.settings.whisper_local_model, progress, self.cancelled)
+                segs = stt.transcribe_local(self.audio, self.settings.whisper_local_model, progress, self.cancelled,
+                                            self.on_device)
         except stt.SttError as e:
             raise ToolError(str(e)) from e
         if not segs:

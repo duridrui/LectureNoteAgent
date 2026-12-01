@@ -370,7 +370,7 @@ function nowHtml(st) {
     <div class="now-b"><div class="ico"><svg viewBox="0 0 24 24">${ICON[st.g] || ICON.file}</svg></div><div style="min-width:0">
       <div class="now-n">${esc(st.name)}</div><div class="fm">${esc(GROUPS[st.g] || st.chip)} · <span style="font-family:var(--mono)">${esc(st.tool)}</span></div></div></div>
     <div class="now-d">${esc(R.label)}이(가) 고른 도구예요</div>
-    <div class="log"><b>tool_call</b>&nbsp; ${esc(st.tool)}(${esc(st.args === '{}' ? '' : st.args)})${stt != null ? `<br><b>진행</b>&nbsp;&nbsp;&nbsp;&nbsp; 받아쓰기 ${Math.round(stt * 100)}%` : ''}</div>
+    <div class="log"><b>tool_call</b>&nbsp; ${esc(st.tool)}(${esc(st.args === '{}' ? '' : st.args)})${stt != null ? `<br><b>진행</b>&nbsp;&nbsp;&nbsp;&nbsp; 받아쓰기 ${Math.round(stt * 100)}%${R.progress.stt_device ? ` · ${esc(R.progress.stt_device)}` : ''}` : ''}</div>
     ${stt != null ? `<div class="bar" style="margin-top:8px"><i style="width:${stt * 100}%"></i></div>` : ''}`;
 }
 

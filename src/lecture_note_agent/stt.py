@@ -4,6 +4,7 @@
 - 소리 트랙이 없는 파일 / 열 수 없는 파일 → SttError 로 알린다.
 - Groq 는 파일 하나 25MB 상한 → 16kHz 모노 WAV 8분 조각(약 15MB)으로 잘라 보내고 시각을 이어 붙인다.
 - 로컬 Whisper 가 설치 안 됨 → 설치 안내. GPU 가 없으면 CPU(int8)로 느리게라도 돈다.
+  GPU 에 쓸 CUDA 라이브러리는 gpu.py 가 준비하고(처음 한 번 내려받음), 어느 장치로 받아쓰는지 한 줄로 알린다.
 - Whisper 는 조용한 구간에서 같은 말을 되풀이하는 환각이 있어 연속 반복은 걷어낸다.
 """
 
@@ -15,10 +16,12 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+from . import gpu
 from .transcript import Segment
 
 ProgressFn = Callable[[float], None]  # 0.0~1.0
 CancelFn = Callable[[], bool]
+DeviceFn = Callable[[str], None]  # 받아쓰는 장치와 그 준비 상황 한 줄("GPU (…)", "CPU — 이유", 내려받는 중 …)
 
 AUDIO_EXTS = {".m4a", ".mp3", ".wav", ".flac", ".ogg", ".webm", ".mp4", ".aac", ".wma"}
 _RATE = 16000
@@ -142,7 +145,8 @@ def transcribe_groq(path: Path, api_key: str, model: str, on_progress: ProgressF
     return drop_repeats(segments)
 
 
-def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cancelled: CancelFn) -> list[Segment]:
+def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cancelled: CancelFn,
+                     on_device: DeviceFn = lambda text: None) -> list[Segment]:
     try:
         from faster_whisper import WhisperModel
     except ImportError as e:
@@ -152,13 +156,20 @@ def transcribe_local(path: Path, model_name: str, on_progress: ProgressFn, cance
     if len(samples) < _RATE:
         raise SttError(f"녹음이 너무 짧거나 소리가 없습니다: {path.name}")
     try:
-        return _transcribe_with(WhisperModel, model_name, "cuda", samples, on_progress, cancelled)
-    except (Cancelled, SttError):
-        raise
-    except Exception:
-        # GPU 로 못 한 경우. CUDA 라이브러리(cuBLAS·cuDNN)가 없으면 모델을 만들 때가 아니라
-        # 받아쓰기를 시작할 때 실패하기도 해서, 어느 쪽이든 CPU 로 처음부터 다시 한다.
-        on_progress(0.0)
+        choice = gpu.choose(on_device, cancelled)
+    except gpu.Cancelled as e:
+        raise Cancelled() from e
+    on_device(choice.note)
+    if choice.devices[0] == "cuda":
+        try:
+            return _transcribe_with(WhisperModel, model_name, "cuda", samples, on_progress, cancelled)
+        except (Cancelled, SttError):
+            raise
+        except Exception as e:
+            # GPU 로 못 한 경우. CUDA 라이브러리(cuBLAS·cuDNN)가 없거나 맞지 않으면 모델을 만들 때가 아니라
+            # 받아쓰기를 시작할 때 실패하기도 해서, 어느 쪽이든 CPU 로 처음부터 다시 한다.
+            on_progress(0.0)
+            on_device(f"CPU — GPU 로 받아쓰지 못함: {type(e).__name__}: {str(e)[:120]}")
     try:
         return _transcribe_with(WhisperModel, model_name, "cpu", samples, on_progress, cancelled)
     except (Cancelled, SttError):
