@@ -1,17 +1,57 @@
-# 강의 노트 에이전트 (LectureNote Agent)
+<div align="center">
 
-강의 녹음과 강의 PDF를 넣으면, LLM 에이전트가 필요한 도구를 골라 쓰며
-**강의 노트(요약·개념·교수님 강조, PDF 쪽수 대조)와 예상 문제·채점 기준**을 만들어 주는 윈도우 데스크톱 앱.
+# 📝 강의 노트 에이전트 (LectureNote Agent)
 
-## 프로젝트 소개
+강의 녹음과 강의 PDF를 넣으면 LLM 에이전트가 도구를 골라 쓰며<br>
+강의 노트와 예상 문제를 만들어 주는 윈도우 데스크톱 앱
 
-- **불편**: 강의 녹음을 다시 듣고 정리하는 데 시간이 많이 들고, 녹음만으로 만든 노트는 틀린다.
-- **해결**: 녹음(교수님이 말한 것)과 강의 PDF(슬라이드에 쓰인 것)를 에이전트가 대조해 노트와 예상 문제를 만든다.
-- **방식**: Agent — LLM이 상황을 보고 받아쓰기 · PDF 읽기 · filesystem MCP 중 무엇을 쓸지 고른다.
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![LLM](https://img.shields.io/badge/LLM-Claude%20%7C%20Groq%20%7C%20Ollama-8A63D2)
+![MCP](https://img.shields.io/badge/MCP-filesystem-2E7D32)
+![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)
+
+<img src="docs/img/app_input.png" width="49%" alt="넣기 화면"> <img src="docs/img/app_progress.png" width="49%" alt="진행 화면">
+
+</div>
+
+<br>
+
+
+## 📑 목차 (Contents)
+
+[개요](#-개요-overview) · [주요 기능](#-주요-기능-key-features) · [사용 기술](#-사용-기술-tech-stack) · [실행 방법](#️-실행-방법-getting-started) · [모델과 키](#-모델과-키-models--keys) · [넣는 것과 나오는 것](#-넣는-것과-나오는-것-input--output) · [실행 결과](#-실행-결과-results) · [화면 시안](#-화면-시안-mockups) · [알려진 한계](#️-알려진-한계-limitations) · [개발 방법](#-개발-방법-how-it-was-built) · [출처](#-출처-credits) · [라이선스](#-라이선스-license)
+
+<br>
+
+
+## 🔎 개요 (Overview)
+
+* 프로그램명: **강의 노트 에이전트 (LectureNote Agent)**
+* 불편: 강의 녹음을 다시 듣고 정리하는 데 시간이 많이 들고, 녹음만으로 만든 노트는 틀린다.
+* 해결: 녹음(교수님이 말한 것)과 강의 PDF(슬라이드에 쓰인 것)를 에이전트가 대조해 노트와 예상 문제를 만든다.
+* 방식: Agent — LLM이 상황을 보고 받아쓰기 · PDF 읽기 · filesystem MCP 중 무엇을 쓸지 고른다.
+* 동작 환경: 윈도우 10/11(64비트, 확인은 윈도우 11). 화면은 Edge WebView2 런타임으로 그린다(윈도우 11에는 들어 있고, 윈도우 10에 없으면 Microsoft에서 받는다).
 
 처리 흐름도: [docs/flow.md](docs/flow.md) · 설계 문서: [docs/design.md](docs/design.md)
 
-## 사용 기술
+<br>
+
+
+## 🔥 주요 기능 (Key Features)
+
+- **넣기**: 녹음 파일과 강의 PDF를 고르거나 창에 끌어다 놓는다. PDF는 없어도 된다.
+- **받아쓰기**: 내 PC GPU · 내 PC CPU · 인터넷(Groq) 중에서 고른다.
+- **PDF 대조**: 노트의 쪽수를 누르면 그 PDF 쪽이 옆에 뜬다.
+- **강의 노트**: 한눈에 요약 · 개념 정리 · 교수님 강조 · 시간순 흐름. 브라우저로 읽고 인쇄하는 html도 함께 만든다.
+- **예상 문제와 채점**: 예상 문제 10개 이하와 정답·채점 기준·근거 쪽을 만들고, 답을 쓰면 채점한다.
+- **모델 세 가지**: Claude Haiku 5.5 · Groq · Ollama Qwen 중 하나를 고른다.
+- **폴더 하나만**: 에이전트가 읽고 쓸 수 있는 곳은 강의 폴더 하나다. API 키가 든 설정 파일은 읽을 수 없다.
+
+<br>
+
+
+## 🛠 사용 기술 (Tech Stack)
 
 | 분야 | 기술 |
 |---|---|
@@ -23,29 +63,26 @@
 | 화면 | pywebview |
 | 설치 | PyInstaller · Inno Setup |
 
-## 실행 방법
+<br>
 
-윈도우 10/11(64비트)에서 쓴다. 화면은 Edge WebView2 런타임으로 그린다(윈도우 11에는 들어 있다).
+
+## ⚙️ 실행 방법 (Getting Started)
 
 ### 1. 설치 파일로 설치해서 쓰기
 
-설치 파일은 저장소에 올려 두지 않고 `installer\build.ps1`로 만든다.
+1. [Releases](https://github.com/duridrui/LectureNoteAgent/releases/latest)에서 `LectureNoteAgent-Setup-0.1.0.exe`(약 107MB)를 받는다.
+2. 받은 파일을 실행해 마법사를 따라간다. `%LOCALAPPDATA%\Programs\LectureNoteAgent`에 설치되고(관리자 권한 필요 없음, 약 400MB) 시작 메뉴에 **LectureNote Agent**가 생긴다.
+3. 시작 메뉴에서 **LectureNote Agent**를 연다.
 
-```powershell
-git clone https://github.com/duridrui/LectureNoteAgent.git
-cd LectureNoteAgent
-py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -e ".[local-whisper]" pyinstaller
-powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python .venv\Scripts\python.exe
-```
-
-- 필요한 것: Python 3.12, [Inno Setup 6](https://jrsoftware.org/isinfo.php), 인터넷(Node.js와 MCP 서버를 받는다).
-- 약 2분 뒤 `installer\Output\LectureNoteAgent-Setup-0.1.0.exe`(약 107MB)가 생긴다.
-- 이 파일을 실행해 마법사를 따라가면 `%LOCALAPPDATA%\Programs\LectureNoteAgent`에 설치되고(관리자 권한 필요 없음, 약 400MB) 시작 메뉴에 **LectureNote Agent**가 생긴다.
 - 설치한 PC에는 Python도 Node.js도 필요 없다. 설치 파일 안에 함께 들어 있다.
+- 설치 파일에 코드 서명이 없어 윈도우가 경고를 띄울 수 있다.
 - 제거는 윈도우 설정의 앱 목록에서 한다. 만든 노트(저장 위치의 강의 폴더, 처음 값 `문서\LectureNoteAgent`)와 설정(`%APPDATA%\LectureNoteAgent\settings.json`)은 지우지 않고 남긴다.
 
 ### 2. 소스에서 바로 실행하기
+<details>
+<summary>🔽 소스에서 실행하는 방법 펼치기</summary>
+
+<br>
 
 ```powershell
 git clone https://github.com/duridrui/LectureNoteAgent.git
@@ -65,7 +102,31 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m lecture_note_agent.cli run --title 강의_01 --audio 녹음.m4a --pdf 강의.pdf --model claude
 ```
 
-### 3. 모델과 키
+</details>
+
+### 3. 설치 파일을 직접 만들기
+<details>
+<summary>🔽 설치 파일 빌드 방법 펼치기</summary>
+
+<br>
+
+```powershell
+git clone https://github.com/duridrui/LectureNoteAgent.git
+cd LectureNoteAgent
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -e ".[local-whisper]" pyinstaller
+powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python .venv\Scripts\python.exe
+```
+
+- 필요한 것: Python 3.12, [Inno Setup 6](https://jrsoftware.org/isinfo.php), 인터넷(Node.js와 MCP 서버를 받는다).
+- 약 2분 뒤 `installer\Output\LectureNoteAgent-Setup-0.1.0.exe`(약 107MB)가 생긴다.
+
+</details>
+
+<br>
+
+
+## 🔑 모델과 키 (Models & Keys)
 
 넣기 화면에서 노트를 만들 모델 하나와 받아쓰기 방식을 고른다. 키는 화면 오른쪽 위 **설정**에 넣는다.
 
@@ -76,13 +137,24 @@ py -3.12 -m venv .venv
 | Ollama Qwen (PC 로컬) | [Ollama](https://ollama.com)를 설치한다. 켜기와 모델(`qwen3:8b`, 약 5.2GB) 받기는 설정 화면의 '로컬 모델' 칸에서 한다. 키는 필요 없다 |
 
 - 키는 `%APPDATA%\LectureNoteAgent\settings.json`에만 저장된다. 강의 폴더와 다른 곳이고, 에이전트는 이 파일을 읽을 수 없다.
+
+<details>
+<summary>🔽 키·Ollama·받아쓰기 세부 안내 펼치기</summary>
+
+<br>
+
 - 설정이 비어 있으면 환경 변수 `ANTHROPIC_API_KEY`·`GROQ_API_KEY`를 읽는다. 명령줄에서는 `python -m lecture_note_agent.cli set-key claude`로 넣는다(입력이 화면에 보이지 않는다).
 - Ollama는 문맥 길이가 기본값(4096)이면 긴 입력의 앞부분이 잘린다. 앱의 [켜기]는 `OLLAMA_CONTEXT_LENGTH=32768`을 주고 켠다. 직접 켤 때도 이 환경 변수를 준다.
 - 받아쓰기 '내 PC에서 (Whisper)'는 처음 쓸 때 모델(`large-v3-turbo`)을 인터넷으로 내려받는다. NVIDIA GPU가 있으면 **GPU로**, 없으면 CPU로 받아쓴다. 진행 화면의 '진행' 줄에 어느 쪽인지 보인다.
 - GPU에 필요한 CUDA 라이브러리(cuBLAS·cuDNN)는 설치 파일에 넣지 않았다. GPU가 있는 PC에서는 넣기 화면의 [라이브러리 받기](또는 설정의 '받아쓰기 GPU 가속')로 앱이 NVIDIA 배포처에서 받아(약 1.2GB, 풀면 약 1.7GB) `%LOCALAPPDATA%\LectureNoteAgent\cuda\`에 두고 다음부터 그대로 쓴다. 받지 못하면 CPU로 받아쓴다.
 - 2시간 22분짜리 녹음이 GPU(RTX 4090)로 약 2분 15초(처음 한 번 라이브러리 받기는 따로 1분 남짓), CPU로 약 34분 걸렸다. GPU가 없는 PC에서 빨리 하려면 받아쓰기를 '인터넷으로 (Groq)'로 고른다.
 
-### 4. 넣는 것과 나오는 것
+</details>
+
+<br>
+
+
+## 📥 넣는 것과 나오는 것 (Input & Output)
 
 1. **넣기**: 녹음 파일(m4a·mp3·wav 등)과 강의 PDF를 고르거나 창에 끌어다 놓는다(PDF는 없어도 된다). 강의 이름을 적고, 모델과 받아쓰기(내 PC GPU · 내 PC CPU · 인터넷)를 고른 뒤 [노트 만들기].
 2. **진행**: 에이전트가 지금 쓰는 도구와 쓴 순서, 받아쓰기가 GPU인지 CPU인지가 보인다. 같은 이름의 노트가 이미 있으면 덮어쓸지 먼저 묻는다.
@@ -99,7 +171,10 @@ py -3.12 -m venv .venv
 
 녹음 원본과 PDF 원본은 읽기만 하고 옮기거나 고치지 않는다.
 
-## 실행 결과
+<br>
+
+
+## 📊 실행 결과 (Results)
 
 같은 강의 한 편(2시간 22분 녹음 + PDF 54쪽)을 윈도우 PC에서 돌린 결과다. 표와 화면은 [results/README.md](results/README.md)에 있다.
 
@@ -114,7 +189,24 @@ py -3.12 -m venv .venv
 
 ![녹음부터 만든 노트](results/real_claude_note.png)
 
-## 알려진 한계
+<br>
+
+
+## 🎨 화면 시안 (Mockups)
+
+구현 전에 만든 화면 시안이다. 그림이나 '시안 열기'를 누르면 브라우저에서 시안이 그대로 열린다.
+
+| 화면 시안 | 넣기·설정 화면 시안 |
+|:---:|:---:|
+| [<img src="docs/img/mockup_screens.png" width="420" alt="화면 시안">](https://duridrui.github.io/LectureNoteAgent/mockup/LectureNoteAgent_%ED%99%94%EB%A9%B4_%EC%8B%9C%EC%95%88.html) | [<img src="docs/img/mockup_input_settings.png" width="420" alt="넣기·설정 화면 시안">](https://duridrui.github.io/LectureNoteAgent/mockup/LectureNoteAgent_%ED%99%94%EB%A9%B4_%EC%8B%9C%EC%95%88_%EB%84%A3%EA%B8%B0%EC%84%A4%EC%A0%95.html) |
+| 넣기 · 진행 · 노트·문제 세 화면과 설정<br>[**시안 열기**](https://duridrui.github.io/LectureNoteAgent/mockup/LectureNoteAgent_%ED%99%94%EB%A9%B4_%EC%8B%9C%EC%95%88.html) | 끌어다 놓기, 저장 위치, 받아쓰기 고르기, 로컬 모델 준비<br>[**시안 열기**](https://duridrui.github.io/LectureNoteAgent/mockup/LectureNoteAgent_%ED%99%94%EB%A9%B4_%EC%8B%9C%EC%95%88_%EB%84%A3%EA%B8%B0%EC%84%A4%EC%A0%95.html) |
+
+시안 파일은 [docs/mockup](docs/mockup)에 있다.
+
+<br>
+
+
+## ⚠️ 알려진 한계 (Limitations)
 
 - **받아쓰기가 없는 말을 적을 때가 있다.** 조용한 구간(시작 직후, 쉬는 시간)에서 Whisper가 '감사합니다' 같은 짧은 문장을 지어낸다. 위 실행에서는 1,517줄 중 24줄이었다. 이 줄을 걸러내는 장치는 없다.
 - **글자가 없는 PDF 쪽은 대조하지 못한다.** 그림으로만 된 쪽(스캔본)은 읽을 글자가 없어 쪽수를 붙이지 못한다(OCR은 하지 않는다). 위 PDF는 54쪽 중 9쪽에만 글자가 있어, 노트의 절반 넘는 문장에 '녹음만 근거' 표시가 붙었다.
@@ -123,16 +215,27 @@ py -3.12 -m venv .venv
 - **설치 파일에 코드 서명이 없다.** 내려받은 설치 파일을 실행하면 윈도우가 경고를 띄울 수 있다.
 - 윈도우 11 한 대에서만 확인했다.
 
-## 개발 방법
+<br>
+
+
+## 🧑‍💻 개발 방법 (How It Was Built)
 
 - AI 코딩 도구 Claude Code(Anthropic)로 만든다. Claude Code 에이전트 여러 개에 화면 시안·설계와 구현·코드 리뷰 역할을 나눠 맡기고,
   나는 무엇을 만들지 정하고 결과를 검토해 고칠 것을 지시한다.
 - 순서: 처리 흐름도 → 화면 시안·설계 문서 → 기능 단위 구현 → 자동 시험(pytest) → 리뷰 에이전트가 코드와 문서를 검사 → 지적 반영.
 - 기능 커밋 본문 첫 줄에 그 커밋이 구현한 설계 문서 2절 항목 번호를 적어, 커밋 기록을 설계 문서와 맞춰 볼 수 있게 한다.
 
-## 출처
+<br>
+
+
+## 📚 출처 (Credits)
 
 - AI 도구: Claude Code(Anthropic) — 쓰는 방법은 위 '개발 방법' 절 참고.
+
+<details>
+<summary>🔽 앱이 쓰는 라이브러리와 라이선스 펼치기</summary>
+
+<br>
 
 앱이 쓰는 것(판은 확인한 실행 환경 기준)
 
@@ -148,10 +251,15 @@ py -3.12 -m venv .venv
 | [PyAV](https://github.com/PyAV-Org/PyAV) 19 (FFmpeg 포함) | 녹음 풀기·자르기 | BSD-3-Clause (함께 든 FFmpeg는 libx264·libx265를 포함한 GPL 빌드) |
 | [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) 5.15 (PDFium 포함) | PDF 글자 읽기·쪽 그림 | BSD-3-Clause 또는 Apache-2.0 |
 | [pywebview](https://github.com/r0x0r/pywebview) 6.2 | 화면 창 | BSD-3-Clause |
-| [PyInstaller](https://pyinstaller.org) · [Inno Setup](https://jrsoftware.org/isinfo.php) 6 | 설치 파일 만들기 | GPL-2.0(묶은 앱에는 예외 적용) · Inno Setup License |
+| [PyInstaller](https://pyinstaller.org) · [Inno Setup](https://jrsoftware.org/isinfo.php) 6 | 설치 파일 만들기 | GPL-2.0-or-later(묶은 앱에는 예외 적용) · Inno Setup License |
 | [pytest](https://pytest.org) | 자동 시험 | MIT |
 
-모델
+</details>
+
+<details>
+<summary>🔽 모델 펼치기</summary>
+
+<br>
 
 | 이름 | 쓰는 곳 | 비고 |
 |---|---|---|
@@ -160,5 +268,15 @@ py -3.12 -m venv .venv
 | Qwen3 8B (`qwen3:8b`, [Ollama](https://ollama.com)로 실행) | 노트·문제·채점 | PC 로컬. Apache-2.0 |
 | Whisper `large-v3-turbo` (OpenAI, faster-whisper용 변환본 `mobiuslabsgmbh/faster-whisper-large-v3-turbo`) | 로컬 받아쓰기 | 처음 쓸 때 내려받음. 원본 모델은 MIT |
 
+</details>
+
 - MCP 서버의 하위 의존성과 판은 `installer/mcp-server/package-lock.json`에 있다.
 - 음원·그림 등 다른 사람의 자료는 저장소에 넣지 않았다. 앱 아이콘(`installer/app.svg`)은 이 프로젝트에서 만든 것이다.
+
+<br>
+
+
+## 📄 라이선스 (License)
+
+- 이 저장소의 코드는 **GPL-3.0-or-later**로 배포한다. 전문은 [LICENSE](LICENSE)에 있다.
+- 설치 파일에는 FFmpeg(libx264·libx265 포함)가 함께 들어 있어 설치 파일도 GPL-3.0-or-later 조건으로 배포한다. 함께 든 구성 요소의 고지와 소스 받는 곳은 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)에 있고, FFmpeg·x264·x265 소스 묶음은 [Releases](https://github.com/duridrui/LectureNoteAgent/releases/latest)에 설치 파일과 함께 올려 둔다.

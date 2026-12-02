@@ -3,6 +3,8 @@ name = "lecture-note-agent"
 version = "0.1.0"
 description = "강의 녹음과 강의 PDF를 대조해 노트와 예상 문제를 만드는 LLM 에이전트"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD-PARTY-NOTICES.md"]
 # 실행할 PC 는 Python 3.12 — 3.12 문법까지만 쓴다.
 requires-python = ">=3.12"
 dependencies = [
