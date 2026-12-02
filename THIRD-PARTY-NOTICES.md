@@ -34,7 +34,7 @@ GPL-3.0 전문은 [LICENSE](LICENSE) 에 있고, 설치 폴더에도 `LICENSE.tx
 
 ## 2. FFmpeg 와 함께 든 그 밖의 라이브러리
 
-`_internal\av.libs\` 에 함께 있는 것들이다. 소스 주소와 판은 위 빌드 스크립트(`scripts/pkg.py`)에 있다.
+`_internal\av.libs\` 에 함께 있는 것들이다. dav1d 부터 libvpl 까지는 소스 주소와 판이 위 빌드 스크립트(`scripts/pkg.py`)에 있다. libiconv · zlib · GCC 런타임 · libwinpthread 는 빌드 도구(MSYS2 mingw-w64)에 든 DLL 이 그대로 들어온 것이다.
 
 | 이름 | 판 | 라이선스 |
 |---|---|---|
@@ -46,7 +46,7 @@ GPL-3.0 전문은 [LICENSE](LICENSE) 에 있고, 설치 폴더에도 `LICENSE.tx
 | libwebp (libsharpyuv 포함) | 1.6.0 | BSD-3-Clause |
 | libvmaf | 3.2.1 | BSD-2-Clause-Patent |
 | libvpl | 2.16.0 | MIT |
-| libiconv | — | LGPL-2.1-or-later |
+| libiconv (소스 묶음 `libiconv-1.19.tar.gz` 와 MSYS2 소스 꾸러미 `mingw-w64-libiconv-1.19-1.src.tar.zst` 를 Releases 에 함께 올려 둔다) | 1.19 | LGPL-2.1-or-later |
 | zlib | — | Zlib |
 | libgcc · libstdc++ (GCC 런타임) | — | GPL-3.0-or-later (GCC Runtime Library Exception) |
 | libwinpthread (mingw-w64) | — | MIT · BSD-3-Clause |

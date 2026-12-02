@@ -176,6 +176,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python 
 
 ## 📊 실행 결과 (Results)
 
+**시연 영상(5분 35초)**: [LectureNoteAgent-demo-0.1.0.mp4](https://github.com/duridrui/LectureNoteAgent/releases/download/v0.1.0/LectureNoteAgent-demo-0.1.0.mp4) — 설치부터 노트·예상 문제·채점까지 앱을 쓰는 모습이다. 아래 그림을 눌러도 열린다.
+
+[<img src="docs/img/demo_poster.png" width="640" alt="시연 영상">](https://github.com/duridrui/LectureNoteAgent/releases/download/v0.1.0/LectureNoteAgent-demo-0.1.0.mp4)
+
 같은 강의 한 편(2시간 22분 녹음 + PDF 54쪽)을 윈도우 PC에서 돌린 결과다. 표와 화면은 [results/README.md](results/README.md)에 있다.
 
 - **녹음부터 끝까지**(Claude Haiku 5.5, 받아쓰기 CPU): 38분 28초. 그중 받아쓰기가 약 34분, 노트와 문제를 만드는 데 4분 남짓. 받아쓰기 1,517줄을 14구간으로 나눠 도구를 24번 쓰고 노트 26,061자와 예상 문제 10개를 만들었다.
