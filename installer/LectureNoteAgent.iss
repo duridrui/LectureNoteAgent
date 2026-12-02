@@ -46,6 +46,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\dist\{#AppDirName}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; 라이선스(GPL-3.0 전문)와 함께 든 구성 요소의 고지문. 묶음에 든 FFmpeg·x264·x265 가 GPL 이라 설치 폴더에 같이 둔다.
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"

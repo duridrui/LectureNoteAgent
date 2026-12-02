@@ -218,7 +218,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python 
 <br>
 
 
-## 🧑‍💻 개발 방법 (How It Was Built)
+## 💻 개발 방법 (How It Was Built)
 
 - AI 코딩 도구 Claude Code(Anthropic)로 만든다. Claude Code 에이전트 여러 개에 화면 시안·설계와 구현·코드 리뷰 역할을 나눠 맡기고,
   나는 무엇을 만들지 정하고 결과를 검토해 고칠 것을 지시한다.
@@ -241,7 +241,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python 
 
 | 이름 | 쓰는 곳 | 라이선스 |
 |---|---|---|
-| [anthropic](https://github.com/anthropics/anthropic-sdk-python) 2.14 | Claude 호출 | Apache-2.0 |
+| [anthropic](https://github.com/anthropics/anthropic-sdk-python) 2.15 | Claude 호출 | Apache-2.0 |
 | [openai](https://github.com/openai/openai-python) 3.60 | Groq·Ollama 호출(OpenAI 호환 API) | Apache-2.0 |
 | [mcp](https://github.com/modelcontextprotocol/python-sdk) 2.3 | MCP 서버 연결 | MIT |
 | [@modelcontextprotocol/server-filesystem](https://github.com/modelcontextprotocol/servers) 2.4.1 | 파일 도구(MCP 서버) | MIT·Apache-2.0 ([저장소 LICENSE](https://github.com/modelcontextprotocol/servers/blob/main/LICENSE) — MIT에서 Apache-2.0으로 옮겨 가는 중) |

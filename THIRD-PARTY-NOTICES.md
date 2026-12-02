@@ -17,7 +17,7 @@ LectureNote Agent 자체의 코드는 GPL-3.0-or-later 로 배포한다([LICENSE
 | x264 (libx264) | b35605ace3ddf7c1a5d67a2eb553f034aef41d55 | GPL-2.0-or-later | `x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2` — <https://code.videolan.org/videolan/x264> |
 | x265 (libx265) | 4.3 | GPL-2.0-or-later | `x265_4.3.tar.gz` — <https://github.com/Multicorewareinc/x265/releases/tag/4.3> |
 
-- 이 세 가지의 소스 묶음과 빌드 스크립트는 설치 파일을 올린 [Releases](https://github.com/duridrui/LectureNoteAgent/releases/tag/v0.1.0) 에 함께 올려 둔다.
+- 이 세 가지와 FFmpeg 안에 묶인 LAME 의 소스 묶음, 그리고 빌드 스크립트는 설치 파일을 올린 [Releases](https://github.com/duridrui/LectureNoteAgent/releases/tag/v0.1.0) 에 함께 올려 둔다.
 - 빌드 스크립트와 패치: [PyAV-Org/pyav-ffmpeg](https://github.com/PyAV-Org/pyav-ffmpeg/tree/9.0.2-1) 의 9.0.2-1 판(`pyav-ffmpeg-9.0.2-1.tar.gz`). `scripts/build-ffmpeg.py` 와 `scripts/pkg.py` 가 각 소스의 주소·해시와 빌드 옵션을 정하고, `patches/` 에 적용한 패치가 있다.
 - FFmpeg 빌드 옵션(DLL 에 적힌 것): `--enable-version3 --enable-libx264 --enable-libx265 --enable-libdav1d --enable-libmp3lame --enable-libopus --enable-libsvtav1 --enable-libvmaf --enable-libvpx --enable-libwebp --enable-zlib --enable-mediafoundation --enable-nvenc --enable-nvdec --enable-amf --enable-libvpl --enable-shared` 등.
 - 소스 묶음의 SHA256
@@ -27,6 +27,7 @@ LectureNote Agent 자체의 코드는 GPL-3.0-or-later 로 배포한다([LICENSE
 | `ffmpeg-9.0.2.tar.xz` | `8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e` |
 | `x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2` | `6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224` |
 | `x265_4.3.tar.gz` | `83c53e4c8bbb8f1e33ed59e10a7d621d1d7801ca853910c3eb41f038b8ffb121` |
+| `lamer-3.101.0.tar.gz` (LAME, 아래 2절) | `506d8a6e855f59151a5407d848557f9ac10acad6ff61718c7b0b3441221bfe72` |
 | `pyav-ffmpeg-9.0.2-1.tar.gz` | `f1d1cce5b20eba71675c1c5efdd90105f79223d40abcad2cd12a0735a0379c2e` |
 
 GPL-3.0 전문은 [LICENSE](LICENSE) 에 있고, 설치 폴더에도 `LICENSE.txt` 로 들어 있다.
@@ -107,7 +108,6 @@ NVIDIA cuBLAS·cuDNN 은 설치 파일에 들어 있지 않다. GPU 받아쓰기
 | pydantic-core | 2.50.5 | MIT |
 | pygments | 2.21.0 | BSD-2-Clause |
 | pypdfium2 | 5.15.2 | BSD-3-Clause 또는 Apache-2.0 (함께 든 PDFium 은 BSD-3-Clause·Apache-2.0 등) |
-| pytest | 9.2.0 | MIT |
 | python-multipart | 0.0.34 | Apache-2.0 |
 | pythonnet | 3.2.1 | MIT |
 | pywebview | 6.2.1 | BSD-3-Clause |

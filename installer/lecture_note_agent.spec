@@ -40,7 +40,7 @@ a = Analysis(
     pathex=[str(SRC)],
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["tkinter", "pytest"],
+    excludes=["tkinter", "pytest", "_pytest"],  # 시험 도구는 묶지 않는다(_pytest 는 pytest 의 속 패키지)
     noarchive=False,
 )
 pyz = PYZ(a.pure)
