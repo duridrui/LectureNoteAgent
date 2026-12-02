@@ -31,6 +31,7 @@
 * 불편: 강의 녹음을 다시 듣고 정리하는 데 시간이 많이 들고, 녹음만으로 만든 노트는 틀린다.
 * 해결: 녹음(교수님이 말한 것)과 강의 PDF(슬라이드에 쓰인 것)를 에이전트가 대조해 노트와 예상 문제를 만든다.
 * 방식: Agent — LLM이 상황을 보고 받아쓰기 · PDF 읽기 · filesystem MCP 중 무엇을 쓸지 고른다.
+  순서를 코드에 박은 Workflow로 두지 않은 것은, 도구가 실패하거나 결과가 빠졌을 때 무엇을 다시 할지를 LLM이 정하게 하려는 것이다([설계 문서](docs/design.md) 3절).
 * 동작 환경: 윈도우 10/11(64비트, 확인은 윈도우 11). 화면은 Edge WebView2 런타임으로 그린다(윈도우 11에는 들어 있고, 윈도우 10에 없으면 Microsoft에서 받는다).
 
 처리 흐름도: [docs/flow.md](docs/flow.md) · 설계 문서: [docs/design.md](docs/design.md)
@@ -235,6 +236,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1 -Python 
 ## 📚 출처 (Credits)
 
 - AI 도구: Claude Code(Anthropic) — 쓰는 방법은 위 '개발 방법' 절 참고.
+- 시연 영상의 배경 음악과 효과음: 다른 사람의 음원을 쓰지 않고 이 프로젝트에서 파이썬 스크립트로 직접 합성했다(사인파·잡음으로 만든 소리, CC0).
 
 <details>
 <summary>🔽 앱이 쓰는 라이브러리와 라이선스 펼치기</summary>

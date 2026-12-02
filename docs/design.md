@@ -122,6 +122,24 @@
 
 ## 3. 왜 Agent 방식인가
 
+설계에서 가장 먼저 따진 것은 이 일에 에이전트가 필요한가였다. 두 가지 분류로 따져 보았다.
+
+**자율성 다섯 단계로 본 위치.** Single LLM Call · Fixed Workflow · Conditional Workflow · Dynamic Orchestration · Multi-Agent System으로 놓으면,
+이 앱은 넷째 Dynamic Orchestration에 가깝다(LLM 하나가 실행 중에 다음 도구를 고른다).
+'전사본이 있나, PDF가 있나'로 갈라지는 큰 줄기만은 Conditional Workflow로도 짤 수 있지만 그렇게 하지 않았다. 에이전트는 하나라서 Multi-Agent System은 아니다.
+
+**Workflow 다섯 가지 패턴과 닮은 점.** Prompt Chaining · Routing · Parallelization · Orchestrator-Workers · Evaluator-Optimizer로 보면,
+입력에 따라 길이 갈리는 것은 Routing과 닮았고, 안쪽의 노트 쓰기(구간 나누기 → 구간 노트 → 합치기, 5.2)는 Prompt Chaining과 Parallelization의 Sectioning을 닮았다.
+다만 구간 노트는 한꺼번에가 아니라 차례로 쓴다. 끝내려 할 때 빠진 파일을 알려 다시 시키는 것은 Evaluator-Optimizer와 닮았지만 한 번뿐이다.
+
+이 패턴 가운데 하나로 고정하지 않은 이유는 세 가지다.
+
+- **실패한 뒤의 길을 코드에 다 적지 않는다.** 도구가 오류를 내거나 답이 끊기면 앱은 그 문장을 LLM에게 돌려주고, 고쳐서 다시 부를지 다음으로 넘어갈지는 LLM이 정한다.
+- **빠진 결과를 스스로 채운다.** LLM이 끝내려 할 때 노트·문제 파일이 없으면 앱은 한 번, 무엇이 빠졌는지만 알려 주고, 무엇을 다시 할지는 LLM이 정한다.
+- **입력에 따라 쓰는 도구가 달라진다.** 보이는 도구가 6~8개로 바뀌고, 그 가운데 어느 것을 몇 번 부를지는 LLM이 정한다.
+
+지시문에 적은 '일하는 순서'는 권장 순서다. 루프 코드는 다음에 부를 도구를 정하지 않는다. 도구는 앞 단계 결과가 없을 때 오류를 돌려줄 뿐이다(구간 노트가 없는데 합치기를 부른 경우 등).
+
 | | Workflow | Agent (이 앱) |
 |---|---|---|
 | 순서 | 코드가 정한다 | LLM이 상황을 보고 정한다 |
