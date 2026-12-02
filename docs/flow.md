@@ -7,6 +7,8 @@
 
 ## 1. 전체 구성
 
+<img src="img/flow_overview.png" width="760" alt="전체 구성 흐름도">
+
 ```mermaid
 flowchart TD
     U["사용자<br/>녹음 파일 + 강의 PDF(선택) + 강의 이름"] --> IN["① 넣기 화면"]
@@ -31,6 +33,8 @@ flowchart TD
 ```
 
 ## 2. 한 번 돌 때의 예 (LLM이 도구를 고르는 모습)
+
+<img src="img/flow_example.png" width="760" alt="한 번 돌 때의 예">
 
 ```mermaid
 sequenceDiagram

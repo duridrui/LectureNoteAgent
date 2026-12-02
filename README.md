@@ -34,28 +34,7 @@
   순서를 코드에 박은 Workflow로 두지 않은 것은, 도구가 실패하거나 결과가 빠졌을 때 무엇을 다시 할지를 LLM이 정하게 하려는 것이다([설계 문서](docs/design.md) 3절).
 * 동작 환경: 윈도우 10/11(64비트, 확인은 윈도우 11). 화면은 Edge WebView2 런타임으로 그린다(윈도우 11에는 들어 있고, 윈도우 10에 없으면 Microsoft에서 받는다).
 
-```mermaid
-flowchart TD
-    U["사용자<br/>녹음 파일 + 강의 PDF(선택) + 강의 이름"] --> IN["① 넣기 화면"]
-    IN --> AG{{"에이전트 루프<br/>LLM이 다음 행동을 고른다<br/>(Claude Haiku 5.5 / Groq / Ollama Qwen 중 설정에서 하나)"}}
-
-    AG -- "도구 호출" --> T1["받아쓰기 도구<br/>transcribe_audio · transcript_sections<br/>로컬 Whisper 또는 Groq Whisper"]
-    AG -- "도구 호출" --> T2["PDF 읽기 도구<br/>read_pdf · 쪽 번호가 붙은 텍스트"]
-    AG -- "도구 호출" --> T3["filesystem MCP<br/>list_directory · read_text_file<br/>강의 폴더 하나만 · 읽기·쓰기 · 삭제 없음"]
-    AG -- "도구 호출" --> T4["강의 도구<br/>note_section · merge_notes · save_questions<br/>구간 노트 → 합치기 → 문제 저장"]
-
-    T1 -- "전사문(시각 포함)" --> AG
-    T2 -- "쪽별 텍스트" --> AG
-    T3 -- "파일 목록·내용" --> AG
-    T4 -- "구간 노트·저장 결과" --> AG
-
-    AG -.->|"지금 쓰는 도구"| PR["② 진행 화면"]
-    AG -- "끝" --> VW["③ 노트·문제 보기 화면"]
-
-    T4 --> FS[("문서\LectureNoteAgent\강의 이름\<br/>전사.txt · 노트_모델.md · 문제_모델.json")]
-    T1 --> FS
-    FS --> VW
-```
+<img src="docs/img/flow_overview.png" width="760" alt="전체 구성 흐름도">
 
 처리 흐름도: [docs/flow.md](docs/flow.md) · 설계 문서: [docs/design.md](docs/design.md)
 
